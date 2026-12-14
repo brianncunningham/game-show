@@ -62,9 +62,10 @@ In the game server's environment on this VPS:
 JUDGE_URL=http://127.0.0.1:3002
 ```
 
-Leave `BIND_ADDR` unset while `JUDGE_URL` points at the relay: it is the
-address used to reach the Pi over Tailscale, and a connection from it to
-`127.0.0.1` fails. Restart the game server. Its log shows
+Leave `BIND_ADDR` unset while `JUDGE_URL` points at the relay. If it must
+stay set, give the relay the same address instead (`PI_HOST=<that address>`
+in `/etc/buzzair-relay.env`) and point `JUDGE_URL` there. Restart the game
+server. Its log shows
 `[Judge] Proxying /api/buzzer → http://127.0.0.1:3002` and, once the Bridge
 is connected, `[PiSniffer] connected`.
 
@@ -75,7 +76,7 @@ to what they were, restart the game server. The relay can keep running.
 
 | Situation | What happens |
 | --- | --- |
-| Bridge not connected | `/api/buzzer` answers 503 and the buzzer socket closes, as when the Pi is off; the game reconnects by itself every 3 s |
+| Bridge not connected | `/api/buzzer` answers 503 and the buzzer socket is refused, as when the Pi is off; the game server's buzzer link retries every 3 s |
 | Bridge connects | Next reconnect from the game server succeeds; nothing old is replayed |
 | Relay restarted | Bridge redials within about 2 s; game reconnects within 3 s |
 | Lost mid-round | The Bridge still picks and lights a winner; after 30 s it closes the window and resets the lights. Results from the gap are not replayed |
