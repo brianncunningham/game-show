@@ -29,14 +29,15 @@ export const attachBuzzerSocket = (server: HttpServer): void => {
   judgeController.onEvent((message) => {
     // Clear penalties when a new window opens (client handles adding via API on BUZZ_EARLY)
     if (message.type === 'WINDOW_STATE') {
-      const payload = message.payload as { windowState: string; isSteal?: boolean; eligibleControllers?: string[] };
+      const payload = message.payload as { windowState: string; isSteal?: boolean; eligibleControllers?: string[]; lockedOutControllers?: string[] };
       if (payload.windowState === 'WAITING' && payload.isSteal) {
-        // Clear penalties for controllers that are eligible again
-        const eligible = payload.eligibleControllers ?? [];
+        // Clear penalties for controllers that are eligible again. No list = everyone
+        // eligible; an empty list = nobody left. Never clear one locked out of this window.
+        const eligible = payload.eligibleControllers;
+        const lockedOut = payload.lockedOutControllers ?? [];
         const penalized = gameShowStore.getState().roundState.penalizedControllerIds;
-        const toRemove = eligible.length > 0
-          ? penalized.filter(id => eligible.includes(id))
-          : penalized; // empty eligible = all eligible
+        const toRemove = (eligible ? penalized.filter(id => eligible.includes(id)) : penalized)
+          .filter(id => !lockedOut.includes(id));
         for (const id of toRemove) {
           gameShowStore.removePenalizedController(id);
         }
