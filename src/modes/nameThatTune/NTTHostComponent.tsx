@@ -1,10 +1,10 @@
-import { Box, Button, Card, CardContent, Chip, Collapse, Divider, Grid, IconButton, MenuItem, Select, Stack, Typography } from '@mui/material';
+import { Alert, Box, Button, Card, CardContent, Chip, Collapse, Divider, Grid, IconButton, MenuItem, Select, Stack, Typography } from '@mui/material';
 import ExpandLessIcon from '@mui/icons-material/ExpandLess';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import { useCallback, useEffect, useState } from 'react';
 import { initiateSpotifyLogin, useSpotify } from '../../features/spotify/useSpotify';
-import { openWindow, armWindow, closeWindow, resetJudge } from '../../features/buzzer/buzzerApi';
+import { openWindow, armWindow, closeWindow, resetJudge, onBuzzerCommandError } from '../../features/buzzer/buzzerApi';
 import { useBuzzerJudge } from '../../features/buzzer/useBuzzerJudge';
 import {
   awardArtistBonus,
@@ -94,7 +94,13 @@ export const NTTHostComponent = () => {
     }
   }, [spotify]);
 
-  useBuzzerJudge({ buzzerMode, onBuzzAccepted: handleBuzzAccepted });
+  const judge = useBuzzerJudge({ buzzerMode, onBuzzAccepted: handleBuzzAccepted });
+
+  /** Last failed judge command (open/arm/close/reset), shown until dismissed. */
+  const [judgeCommandError, setJudgeCommandError] = useState<string | null>(null);
+  useEffect(() => onBuzzerCommandError(err => setJudgeCommandError(err.message)), []);
+  /** Failures are already shown by the banner above; don't also leave them unhandled. */
+  const shownInBanner = () => {};
 
   /**
    * Build a stable windowId for the current song + steal round.
@@ -123,8 +129,10 @@ export const NTTHostComponent = () => {
     if (!isJudgeMode) return;
     setActiveStealWindowId(null);
     const windowId = buildWindowId(questionId, songIndex, 0);
+    // If open fails, arm is skipped (the promise rejects) and the banner says why.
     void openWindow({ windowId, eligibleControllers: [], earlyBuzzPenalty: false })
-      .then(() => armWindow(windowId));
+      .then(() => armWindow(windowId))
+      .catch(shownInBanner);
   }, [isJudgeMode, buildWindowId]);
 
   /**
@@ -142,14 +150,15 @@ export const NTTHostComponent = () => {
     const eligible = eligibleControllerIds(attemptedTeamIds, assignments);
     void closeWindow(buildWindowId(questionId, songIndex, attemptedTeamIds.length - 1))
       .catch(() => {})
-      .then(() => openWindow({ windowId, eligibleControllers: eligible, earlyBuzzPenalty: true, isSteal: true }));
+      .then(() => openWindow({ windowId, eligibleControllers: eligible, earlyBuzzPenalty: true, isSteal: true }))
+      .catch(shownInBanner);
     setActiveStealWindowId(windowId);
   }, [isJudgeMode, buildWindowId, eligibleControllerIds]);
 
   // Arm the current steal window when the host resumes the song.
   const armActiveStealWindow = useCallback(() => {
     if (!isJudgeMode) return;
-    if (activeStealWindowId) void armWindow(activeStealWindowId);
+    if (activeStealWindowId) void armWindow(activeStealWindowId).catch(shownInBanner);
     void armSteal();
   }, [isJudgeMode, activeStealWindowId]);
 
@@ -203,6 +212,14 @@ export const NTTHostComponent = () => {
       subtitle=""
       spotifyStatus={
         <Stack direction="row" spacing={1} alignItems="center">
+          {isJudgeMode && (
+            <Chip
+              label={judge.connected ? 'Judge ●' : 'Judge disconnected'}
+              color={judge.connected ? 'success' : 'error'}
+              size="small"
+              title={judge.connected ? 'Buzzer judge connected' : 'Buzzer judge not connected — reconnecting'}
+            />
+          )}
           {spotify.isConnected ? (
             <>
               <Chip label="Spotify ●" color="success" size="small" />
@@ -253,6 +270,27 @@ export const NTTHostComponent = () => {
       error={error}
       controls={
         <Stack spacing={2}>
+
+          {/* Buzzer judge problems — shown so a round never fails silently */}
+          {isJudgeMode && !judge.connected && (
+            <Alert severity="error">
+              Buzzer judge disconnected — buzzes won't arrive until it reconnects (retrying automatically).
+              Use manual buzzer mode if it doesn't come back.
+            </Alert>
+          )}
+          {judge.unrecordedWinner && (
+            <Alert
+              severity="warning"
+              action={<Button color="inherit" size="small" onClick={judge.retryRecordWinner}>Record it</Button>}
+            >
+              Controller {judge.unrecordedWinner} won the buzz, but the game couldn't record it.
+            </Alert>
+          )}
+          {isJudgeMode && judgeCommandError && (
+            <Alert severity="error" onClose={() => setJudgeCommandError(null)}>
+              {judgeCommandError} — the round may not be armed. Check the judge, then try again.
+            </Alert>
+          )}
 
           {/* Load game */}
           {saves.length > 0 && (
@@ -614,7 +652,7 @@ export const NTTHostComponent = () => {
               <Stack direction="row" spacing={1} flexWrap="nowrap">
                 <Button fullWidth color="success" variant="contained" sx={{ ...bigBtnSx, flex: 1, fontSize: { xs: '0.7rem', md: '0.75rem' } }} disabled={!canJudgeAnswer} onClick={() => {
                   void markCorrect();
-                  if (isJudgeMode) void resetJudge();
+                  if (isJudgeMode) void resetJudge().catch(shownInBanner);
                 }}>
                   ✓ Correct ({expectedPoints} pts)
                 </Button>
@@ -686,7 +724,7 @@ export const NTTHostComponent = () => {
                 <Grid item xs={6}>
                   <Button fullWidth color="warning" variant="contained" sx={bigBtnSx} disabled={!stealAvailable || !stealingTeam} onClick={() => {
                     void markStealSuccess();
-                    if (isJudgeMode) void resetJudge();
+                    if (isJudgeMode) void resetJudge().catch(shownInBanner);
                   }}>
                     Steal success
                   </Button>
@@ -705,7 +743,7 @@ export const NTTHostComponent = () => {
                           state.controllerAssignments,
                         );
                       } else {
-                        void resetJudge();
+                        void resetJudge().catch(shownInBanner);
                       }
                     }
                   }}>
