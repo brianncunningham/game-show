@@ -108,7 +108,13 @@ export type ReadyMessage = BuzzerMessage<'READY', undefined>;
 export interface WindowStatePayload {
   windowId: string | null;
   windowState: WindowState | 'IDLE';
+  /**
+   * Present for a window opened with a list: the controllers that may still
+   * buzz. An empty array here means nobody is left. Absent = everyone.
+   */
   eligibleControllers?: string[];
+  /** Controllers locked out of this window for buzzing early. Absent = none. */
+  lockedOutControllers?: string[];
   isSteal?: boolean;
   /** Whether early-buzz penalty is active for this window. Only when true should ineligible controllers be marked as failed on the hardware side. */
   earlyBuzzPenalty?: boolean;
