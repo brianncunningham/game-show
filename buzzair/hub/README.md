@@ -33,24 +33,10 @@ pm2 env $(pm2 id game-show-server | tr -dc 0-9) | grep -E "JUDGE_URL|BIND_ADDR"
 ls -l ~/buzzair-relay.env
 ```
 
-**2. Start the relay under pm2.** It ran in tmux before, so a restart stopped
-it. Skip this if `pm2 ls` already shows `buzzair-relay`.
+**2. Install the hub.** This starts nothing and only shows what answers.
 
 ```bash
-cd ~/.openclaw/workspace/projects/game-show/buzzair/relay
-[ -d node_modules ] || npm ci --omit=dev
-tmux kill-session -t buzzair-relay 2>/dev/null
-( set -a; . ~/buzzair-relay.env; set +a
-  HUB_HOST=0.0.0.0 pm2 start relay.mjs --name buzzair-relay )
-pm2 save
-```
-
-Port 3003 must be open in the hosting firewall, as it was on Dec 14.
-
-**3. Install the hub.** This starts nothing and only shows what answers.
-
-```bash
-cd ../hub && npm ci --omit=dev
+cd buzzair/hub && npm ci --omit=dev
 WIRED_URL=http://<the Pi's address>:3001 ./buzzers.sh status
 ```
 
@@ -66,8 +52,8 @@ WIRED_URL=http://<the Pi's address>:3001 ./buzzers.sh status
 - Each switch restarts the game server, so do it between games, then
   **reload the host page**.
 - `wired` and `buzzair` bypass the hub. They are the way back.
-- `pm2 save` keeps the current choice over a reboot. Without it, a reboot
-  goes back to the last saved one.
+- Don't `pm2 save` in any of these. A reboot then goes back to the setup that
+  was saved before, and nothing of BuzzAir is stored in pm2's list.
 
 ## Test it without any BuzzAir hardware
 
@@ -88,11 +74,35 @@ testing with Dave.
 - The game knows a controller only by its number. For different players, use
   different numbers across both kinds. The same number on both is the same
   player.
-- In a very close call between a wired and a wireless press, the wired one
-  has a small head start. Within one kind, nothing changes.
+- **`both` is not proven fair.** Each side judges its own buzzers and the hub
+  takes the first win to arrive. The two take different routes to the server
+  (the Pi over Tailscale, BuzzAir by radio and the internet), so the gap could
+  be tens to hundreds of ms. It has not been measured. Until it is, don't use
+  `both` where wired and wireless players race each other for real. Within
+  one kind, nothing changes.
+- **It follows how the judge works today.** The hub mirrors the early-buzz and
+  eligibility rules of `judgeController.ts`. If those change (PR 10 does),
+  the Pi, this hub and the Bridge's copy of the judge need updating together.
+  The self-test passes with PR 10 merged, but the Pi and Bridge have to match
+  too, so hold PR 10 until after Thursday's game.
+- On `/buzzer-diagnostics`, a simulated press goes to the first side that is
+  connected, usually the wired one.
+
+## The relay: only while BuzzAir is in use
+
+BuzzAir needs `buzzair/relay` running, on public port 3003. For now that link
+is plain `ws://`, and its token has already crossed the internet that way. So:
+
+- Start it for a test or a game and stop it after (`pm2 delete
+  buzzair-relay`). Never `pm2 save` it. The commands are in
+  [AGENT.md](AGENT.md), under "Later, with Dave".
+- With the token, someone could pose as the Bridge while the relay runs: fake
+  presses, or knock the real one off. It gives no login to the server.
+- Before the relay is left on for good, it gets TLS and a new token.
 
 ## Remove
 
 ```bash
-./buzzers.sh wired && pm2 delete buzzer-hub && pm2 save
+./buzzers.sh wired          # also removes the hub
+pm2 delete buzzair-relay    # if it is running
 ```
