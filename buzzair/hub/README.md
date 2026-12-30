@@ -16,6 +16,9 @@ the tests are. For a change, ask @dbettinger.
 
 ## Set up (once, on the game server)
 
+**If an AI agent does this, give it [AGENT.md](AGENT.md)**: the same steps with
+checks, limits and what to report.
+
 Merging and pulling this needs no rebuild of the game. Use the account that
 runs the game under pm2.
 
