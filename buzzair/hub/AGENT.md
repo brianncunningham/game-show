@@ -6,15 +6,19 @@ check: if it fails, **stop there, change nothing else, and report**.
 
 ## Goal
 
+Everything set up and tested here, with a **pretend BuzzAir**, so Dave is only
+needed for the real controllers.
+
 1. `buzzair-relay` runs under pm2 and survives a reboot.
-2. The hub is installed but **not** started.
-3. The game listens to BuzzAir, or to the wired buzzers, as Brian chooses.
+2. The hub passes its self-test, then a practice run with the real game and
+   the real wired buzzers.
+3. The game ends up back on the wired buzzers, as before.
 
 ## Limits
 
-- Ask Brian before steps 2 and 5. **Never restart the game during a game.**
-- Touch only `game-show-server`, `buzzair-relay` and `buzzer-hub` in pm2.
-  Leave every other process, and all `tailscale serve` settings, alone.
+- Steps 6 and 7 restart the game. Ask Brian first, and **never during a game**.
+- Touch only `game-show-server`, `buzzair-relay`, `buzzer-hub` and
+  `buzzer-practice` in pm2. Leave every other process, and all `tailscale serve` settings, alone.
 - Don't edit the game's code, rebuild it, or change anything on the Pi.
 - `~/buzzair-relay.env` holds a secret token. Never print it, copy it into a
   report or make a new one. Don't run `pm2 env` on `buzzair-relay`, which
@@ -79,10 +83,9 @@ curl -s -m 5 -w ' %{http_code}\n' http://127.0.0.1:3002/api/buzzer/state
 ```
 
 - `200` with `windowState`: connected.
-- `503 no bridge`: the relay is fine, but no Bridge has reached it. It retries
-  every 2 seconds, so wait a minute and try again. Still 503: ask Dave whether
-  the Bridge is on, and Brian whether the hosting firewall allows TCP 3003.
-  Go on with step 4 meanwhile.
+- `503 no bridge`: the relay works, but no Bridge has reached it. That is
+  **fine for now**: Dave's may be off. Note it and go on. Nothing below needs
+  it.
 
 ### 4. Install the hub (starts nothing)
 
@@ -92,27 +95,66 @@ npm ci --omit=dev
 WIRED_URL=http://<the Pi's address>:3001 ./buzzers.sh status
 ```
 
-Check: it prints five lines. `hub off` is right. `wired (Pi)` shows
+Check: it lists the game, the Pi, BuzzAir and the hub. `hub off` is right. `wired (Pi)` shows
 `windowState` if the Pi is on, and is blank if it is off.
 
-### 5. Switch the game (restarts it: ask Brian first)
-
-Only if step 3 gave `200`:
+### 5. Self-test (the live game is not touched)
 
 ```bash
-./buzzers.sh buzzair
+ss -ltn | grep -E ':310[1-7] ' && echo "ports busy: stop" || node hub_test.mjs
 ```
 
-Check: `Answer:` shows `windowState`. If not, go back at once with
-`./buzzers.sh wired`, then report. Tell Brian to reload the host page.
+Takes about a minute. Check: the last line is `ALL PASS`. It uses a temporary
+copy of the game, so scores and saves are safe. If it says `server/dist` is
+missing, stop and report.
 
-**Don't run `./buzzers.sh both` yet.** Dave and Brian try that together on
-Thursday.
+### 6. Practice with the real game and wired buzzers (restarts the game: ask Brian)
 
-### 6. Keep it over a reboot
+Needs the Pi on. Close every host page first, or it will react to the test
+rounds.
 
-`pm2 save` stores the whole process list, so first check that `pm2 ls` shows
-every process Brian expects. Then:
+```bash
+./buzzers.sh practice
+```
+
+Check: `Connected:` shows `"wired":true,"buzzair":true`, and `Answer:` shows
+`windowState`. Then, with Brian at the wired buzzers (10 is an example: use
+the number of buttons he has):
+
+```bash
+./buzzers.sh check 10
+```
+
+Tell Brian to press each wired button once when it asks. If you can't show him
+its output as it runs, have him start pressing 30 seconds after you start it.
+Check: `ALL PASS`.
+
+Then Brian plays a round in each game mode he will use, on the real pages:
+
+1. Open the host page, with the buzzer mode set to hardware.
+2. Win one round with a wired button.
+3. Win one round with the pretend BuzzAir: when Brian says "now", run
+   `./buzzers.sh press <n>`, where `n` is the number of a player in the game.
+4. Try a wrong answer and a steal, one from each side.
+
+Check: the right player is shown every time.
+
+### 7. Back to normal
+
+```bash
+./buzzers.sh wired
+./buzzers.sh status
+```
+
+Check: `game uses` shows the Pi's address from step 1, the hub is `off`, and
+no `PRACTICE` line is shown. Brian reloads the host page and wins one round
+with a wired button.
+
+### 8. Keep it over a reboot
+
+Not while in practice. `pm2 save` stores the whole process list, so first
+check that `pm2 ls` shows every process Brian expects, and no `buzzer-hub` or
+`buzzer-practice`. Then:
 
 ```bash
 pm2 save
@@ -122,11 +164,20 @@ systemctl list-unit-files 'pm2-*' --no-pager
 If no `pm2-` unit is listed, a reboot would start nothing. Report that, and
 let Brian decide about `pm2 startup`, which needs sudo.
 
-## Undo
+## Later, with Dave
+
+- `./buzzers.sh buzzair`: only when step 3 gives `200`. Dave can press his
+  controllers from home, and they show on the game's `/buzzer-diagnostics`
+  page.
+- `./buzzers.sh both`: wired and real BuzzAir together.
+
+After either, reload the host page. `./buzzers.sh wired` always goes back.
+
+## Undo everything
 
 ```bash
-cd $GS/buzzair/hub && ./buzzers.sh wired    # the game back on the Pi
-pm2 delete buzzair-relay                    # only if Brian wants it gone
+cd $GS/buzzair/hub && ./buzzers.sh wired
+pm2 delete buzzair-relay
 pm2 save
 ```
 
@@ -135,5 +186,7 @@ pm2 save
 - The old `JUDGE_URL`, and the one in use now.
 - `pm2 ls` lines for `game-show-server` and `buzzair-relay`.
 - The step 3 answer (`200` or `503`).
-- The output of `./buzzers.sh status`.
+- The last line of step 5, all of `check` from step 6, and what Brian saw in
+  the practice rounds.
+- The final output of `./buzzers.sh status`.
 - Anything that failed or was skipped, with its exact message.

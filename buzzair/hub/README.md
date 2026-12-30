@@ -11,8 +11,7 @@ The hub sits at the one address the game listens to (`JUDGE_URL`), sends each
 command to both sides, takes the first winner it receives and closes the
 other side. If one side is off, the other plays on.
 
-These files are copies from `dbetts-dev/BuzzAir` (`tools/buzzer_hub`), where
-the tests are. For a change, ask @dbettinger.
+These files are copies from `dbetts-dev/BuzzAir` (`tools/buzzer_hub`). For a change, ask @dbettinger.
 
 ## Set up (once, on the game server)
 
@@ -69,6 +68,20 @@ WIRED_URL=http://<the Pi's address>:3001 ./buzzers.sh status
 - `wired` and `buzzair` bypass the hub. They are the way back.
 - `pm2 save` keeps the current choice over a reboot. Without it, a reboot
   goes back to the last saved one.
+
+## Test it without any BuzzAir hardware
+
+```bash
+node hub_test.mjs          # about a minute; spare ports and a copy of the game
+./buzzers.sh practice      # the real game and Pi, with a pretend BuzzAir
+./buzzers.sh check 10      # automatic rounds, then waits for 10 wired buttons
+./buzzers.sh press 12      # press pretend BuzzAir controller 12
+./buzzers.sh wired         # done: back to today's setup
+```
+
+[AGENT.md](AGENT.md) has these as steps, with what a pass looks like.
+Only the real BuzzAir radio and the Bridge's internet link are left for
+testing with Dave.
 
 ## Good to know
 
