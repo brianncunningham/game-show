@@ -23,6 +23,8 @@ import ttotoRoutes, { handlePiBuzzAccepted as ttotoHandlePiBuzzAccepted } from '
 
 const PORT = Number(process.env.PORT ?? 3001);
 const JUDGE_URL = process.env['JUDGE_URL'] ?? null;
+/** How long the /api/buzzer proxy waits for the judge before answering 504. */
+const JUDGE_TIMEOUT_MS = Number(process.env['JUDGE_TIMEOUT_MS'] ?? 5000);
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DIST = join(__dirname, '../../dist');
 
@@ -54,9 +56,19 @@ if (JUDGE_URL) {
       res.writeHead(piRes.statusCode ?? 502, piRes.headers);
       piRes.pipe(res);
     });
-    proxy.on('error', (err) => res.status(502).send(err.message));
-    if (req.body && Object.keys(req.body as object).length > 0) {
+    // Don't let a judge that never answers hold the request open forever.
+    proxy.setTimeout(JUDGE_TIMEOUT_MS, () => proxy.destroy(new Error('judge timed out')));
+    proxy.on('error', (err) => {
+      if (res.headersSent) { res.end(); return; }
+      res.status(err.message === 'judge timed out' ? 504 : 502).send(err.message);
+    });
+    // express.json() has already read the request stream when it parsed a JSON
+    // body — even an empty `{}` — so the body must be re-sent here. Piping
+    // req after that sends nothing and never ends, and the judge waits forever.
+    const bodyWasParsed = (req as { _body?: boolean })._body === true;
+    if (bodyWasParsed) {
       const body = JSON.stringify(req.body);
+      proxy.removeHeader('transfer-encoding');
       proxy.setHeader('content-length', Buffer.byteLength(body));
       proxy.write(body);
       proxy.end();
