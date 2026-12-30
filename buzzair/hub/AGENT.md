@@ -136,8 +136,8 @@ Start it (the `tmux` line ends an old hand-started copy, if there is one):
 cd $GS/buzzair/relay
 [ -d node_modules ] || npm ci --omit=dev
 tmux kill-session -t buzzair-relay 2>/dev/null
-( set -a; . ~/buzzair-relay.env; set +a
-  HUB_HOST=0.0.0.0 pm2 start relay.mjs --name buzzair-relay )
+env -i HOME="$HOME" PATH="$PATH" bash -c 'set -a; . ~/buzzair-relay.env
+  HUB_HOST=0.0.0.0 pm2 start relay.mjs --name buzzair-relay'
 sleep 5
 ss -ltn | grep -E ':(3002|3003) '
 curl -s -m 5 -w ' %{http_code}\n' http://127.0.0.1:3002/api/buzzer/state
