@@ -313,6 +313,32 @@ try {
   await switchTo('both');
   await round(() => air('12'));
   check('Both can be reselected without restarting the game', seen('BUZZ_ACCEPTED').join() === '12');
+
+  const staleWindow = { windowId: 'old-hub-round', eligibleControllers: ['4'], earlyBuzzPenalty: false };
+  check('the hub has an armed window before switching away',
+    (await post(APP, 'open-window', staleWindow)).startsWith('200') &&
+    (await post(APP, 'arm-window', { windowId: staleWindow.windowId })).includes('ARMED'));
+  await switchTo('wired');
+  const liveWindow = { windowId: 'direct-wired-round', eligibleControllers: ['3'], earlyBuzzPenalty: false };
+  check('the direct wired round arms before the hub loses its connection',
+    (await post(APP, 'open-window', liveWindow)).startsWith('200') &&
+    (await post(APP, 'arm-window', { windowId: liveWindow.windowId })).includes('ARMED'));
+  const hubSources = async () => (await fetch(`${hubUrl}/api/buzzer/sources`)).json();
+  cut();
+  check('the inactive hub notices the wired source drop', await until(async () => !(await hubSources()).wired));
+  check('the inactive hub reports the reconnected wired source', await until(async () => (await hubSources()).wired));
+  await sleep(300); // let any reconnect commands reach the judge
+  const hubState = await (await fetch(`${hubUrl}/api/buzzer/state`)).json();
+  check('the inactive hub discards its old window', hubState.windowState === 'IDLE', hubState);
+  const wiredState = await (await fetch(`http://127.0.0.1:${APP}/api/buzzer/state`)).json();
+  check('an inactive hub reconnect does not change the live wired window',
+    wiredState.windowId === liveWindow.windowId && wiredState.windowState === 'ARMED', wiredState);
+  host = await listen(APP);
+  check('the host reconnects to the live wired window', await until(async () =>
+    host.got.some(e => e.type === 'WINDOW_STATE' && e.payload.windowId === liveWindow.windowId), 1500), host.got);
+  const press = await wired('3');
+  check('the direct wired round still accepts a buzz',
+    await until(async () => seen('BUZZ_ACCEPTED').join() === '3', 1500), { press, events: host.got });
 } catch (e) {
   check('ran to the end', false, e.stack);
 } finally {
