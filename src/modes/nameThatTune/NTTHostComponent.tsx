@@ -279,11 +279,9 @@ export const NTTHostComponent = () => {
             </Alert>
           )}
           {judge.unrecordedWinner && (
-            <Alert
-              severity="warning"
-              action={<Button color="inherit" size="small" onClick={judge.retryRecordWinner}>Record it</Button>}
-            >
+            <Alert severity="warning" onClose={judge.dismissUnrecordedWinner}>
               Controller {judge.unrecordedWinner} won the buzz, but the game couldn't record it.
+              <Button color="inherit" size="small" onClick={judge.retryRecordWinner}>Record it</Button>
             </Alert>
           )}
           {isJudgeMode && judgeCommandError && (
