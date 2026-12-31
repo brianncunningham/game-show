@@ -48,6 +48,8 @@ export interface BuzzerJudgeStatus {
   unrecordedWinner: string | null;
   /** Try recording the unrecorded winner again. */
   retryRecordWinner: () => void;
+  /** Dismiss the unrecorded winner warning. */
+  dismissUnrecordedWinner: () => void;
 }
 
 const RECONNECT_MAX_MS = 10_000;
@@ -163,5 +165,9 @@ export const useBuzzerJudge = ({ buzzerMode, onBuzzAccepted, onBuzzEarly }: UseB
     if (unrecordedWinner) void recordWinner(unrecordedWinner);
   }, [unrecordedWinner, recordWinner]);
 
-  return { connected, unrecordedWinner, retryRecordWinner };
+  const dismissUnrecordedWinner = useCallback(() => {
+    setUnrecordedWinner(null);
+  }, []);
+
+  return { connected, unrecordedWinner, retryRecordWinner, dismissUnrecordedWinner };
 };
