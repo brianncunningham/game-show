@@ -2,7 +2,7 @@
 // Thursday's: his own server standing in for the Pi (behind a link we can
 // slow, freeze and cut), and our real relay with a pretend Bridge that runs
 // his judge.
-// Everything runs on spare local ports (3101-3107) from a temporary copy of
+// Everything runs on spare local ports (3101-3108) from a temporary copy of
 // the game, so a live game and its saves on the same machine are untouched.
 //   GAME=<game-show checkout, server built>  node hub_test.mjs [parity steps]
 import { spawn } from 'node:child_process';
@@ -25,7 +25,7 @@ for (const at of ['node_modules', 'server/node_modules']) {
 }
 writeFileSync(join(GAME, 'server/package.json'), '{"type":"module"}');
 const STEPS = Number(process.argv[2] ?? 400);
-const PI = 3101, PI_LINK = 3102, RELAY = 3103, RELAY_HUB = 3104, HUB = 3105, APP = 3106, REF = 3107;
+const PI = 3101, PI_LINK = 3102, RELAY = 3103, RELAY_HUB = 3104, HUB = 3105, APP = 3106, REF = 3107, HUB_LINK = 3108;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0;
 const check = (name, ok, info = '') => {
@@ -57,6 +57,15 @@ const link = createServer((a) => {
   }
 }).listen(PI_LINK, '127.0.0.1');
 const cut = () => [...pipes].forEach((p) => p.cut());
+
+const hubPipes = new Set();
+createServer((a) => {
+  const b = dial(HUB, '127.0.0.1');
+  const cut = () => { a.destroy(); b.destroy(); hubPipes.delete(cut); };
+  hubPipes.add(cut);
+  a.on('error', cut).on('close', cut).pipe(b);
+  b.on('error', cut).on('close', cut).pipe(a);
+}).listen(HUB_LINK, '127.0.0.1');
 
 // The Bridge: his judge, 20 ms away, on the relay's own protocol.
 const quiet = console.log;
@@ -120,7 +129,7 @@ try {
   game(PI);
   start(RELAY_JS, dirname(RELAY_JS), { HIVE_TOKEN: 't', HUB_PORT: RELAY_HUB, PI_PORT: RELAY, GAME_URL: `http://127.0.0.1:${APP}` });
   let hub = start(join(here, 'hub.mjs'), here, { HUB_PORT: HUB, SOURCES: `wired=http://127.0.0.1:${PI_LINK},buzzair=http://127.0.0.1:${RELAY}` });
-  const hubUrl = `http://127.0.0.1:${HUB}`;
+  const hubUrl = `http://127.0.0.1:${HUB_LINK}`;
   game(APP, {
     JUDGE_URL: hubUrl,
     HUB_JUDGE_URL: hubUrl,
@@ -313,6 +322,53 @@ try {
   await switchTo('both');
   await round(() => air('12'));
   check('Both can be reselected without restarting the game', seen('BUZZ_ACCEPTED').join() === '12');
+
+  const reconnectWindow = { windowId: 'watcher-reconnect-round', eligibleControllers: ['3'], earlyBuzzPenalty: false };
+  check('Both arms a round before its watchers disconnect',
+    (await post(APP, 'open-window', reconnectWindow)).startsWith('200') &&
+    (await post(APP, 'arm-window', { windowId: reconnectWindow.windowId })).includes('ARMED'));
+  const watcherClosed = new Promise(resolve => host.once('close', () => resolve(true)));
+  for (const disconnect of hubPipes) disconnect();
+  check('the host connection drops without changing the selected source',
+    await Promise.race([watcherClosed, sleep(1500)]) && (await selection()).source === 'both');
+  host = await listen(APP);
+  check('the reconnected watcher sees the same armed Both round', await until(async () =>
+    host.got.some(e => e.type === 'WINDOW_STATE' &&
+      e.payload.windowId === reconnectWindow.windowId && e.payload.windowState === 'ARMED'), 1500), host.got);
+  await wired('3');
+  check('a buzz still wins the Both round after watcher reconnect',
+    await until(async () => seen('BUZZ_ACCEPTED').join() === '3', 1500), host.got);
+
+  const staleWindow = { windowId: 'old-hub-round', eligibleControllers: ['4'], earlyBuzzPenalty: false };
+  check('the hub has an armed window before switching away',
+    (await post(APP, 'open-window', staleWindow)).startsWith('200') &&
+    (await post(APP, 'arm-window', { windowId: staleWindow.windowId })).includes('ARMED'));
+  await switchTo('wired');
+  const liveWindow = { windowId: 'direct-wired-round', eligibleControllers: ['3'], earlyBuzzPenalty: false };
+  check('the direct wired round arms before the hub loses its connection',
+    (await post(APP, 'open-window', liveWindow)).startsWith('200') &&
+    (await post(APP, 'arm-window', { windowId: liveWindow.windowId })).includes('ARMED'));
+  const hubSources = async () => (await fetch(`${hubUrl}/api/buzzer/sources`)).json();
+  cut();
+  check('the inactive hub notices the wired source drop', await until(async () => !(await hubSources()).wired));
+  check('the inactive hub reports the reconnected wired source', await until(async () => (await hubSources()).wired));
+  await sleep(300); // let any reconnect commands reach the judge
+  const wiredState = await (await fetch(`http://127.0.0.1:${APP}/api/buzzer/state`)).json();
+  check('an inactive hub reconnect does not change the live wired window',
+    wiredState.windowId === liveWindow.windowId && wiredState.windowState === 'ARMED', wiredState);
+  air('4');
+  check('the unselected BuzzAir judge accepts the press on its old window',
+    judge.getWindowState().windowState === 'LOCKED', judge.getWindowState());
+  await sleep(150); // let the relay forward the press to the inactive hub
+  const hubState = await (await fetch(`${hubUrl}/api/buzzer/state`)).json();
+  check('the inactive hub ignores the accepted buzz',
+    hubState.windowId === staleWindow.windowId && hubState.windowState === 'ARMED', hubState);
+  host = await listen(APP);
+  check('the host reconnects to the live wired window', await until(async () =>
+    host.got.some(e => e.type === 'WINDOW_STATE' && e.payload.windowId === liveWindow.windowId), 1500), host.got);
+  const press = await wired('3');
+  check('the direct wired round still accepts a buzz',
+    await until(async () => seen('BUZZ_ACCEPTED').join() === '3', 1500), { press, events: host.got });
 } catch (e) {
   check('ran to the end', false, e.stack);
 } finally {
