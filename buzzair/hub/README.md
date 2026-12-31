@@ -73,7 +73,8 @@ testing with Dave.
 
 - The game knows a controller only by its number. For different players, use
   different numbers across both kinds. The same number on both is the same
-  player.
+  player, who can press either. Only one press counts, and a lockout (wrong
+  answer or early press) covers both.
 - **`both` is not proven fair.** Each side judges its own buzzers and the hub
   takes the first win to arrive. The two take different routes to the server
   (the Pi over Tailscale, BuzzAir by radio and the internet), so the gap could
