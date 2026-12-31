@@ -14,6 +14,7 @@ import {
   Typography,
 } from '@mui/material';
 import { openWindow, armWindow, closeWindow, resetJudge, simulateBuzz, ledTest, ledPixel, ledEffect } from '../features/buzzer/buzzerApi';
+import { connectBuzzerSocket } from '../features/buzzer/buzzerConnection';
 import { useGameShowState } from '../modes/nameThatTune/useGameShowState';
 import { getState as getTToTOState } from '../modes/ttoto/api';
 import type { TToTOState } from '../modes/ttoto/types';
@@ -65,16 +66,6 @@ const MAX_LOG = 100;
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-const getBuzzerSocketUrl = () => {
-  const judgeUrl = import.meta.env['VITE_JUDGE_URL'] as string | undefined;
-  if (judgeUrl) return judgeUrl.replace(/^http/, 'ws') + '/ws/buzzer';
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const host = window.location.port === '4174'
-    ? `${window.location.hostname}:3001`
-    : window.location.host;
-  return `${protocol}//${host}/ws/buzzer`;
-};
 
 const cell = { color: 'white', borderColor: '#ffffff18', py: 0.75, px: 1.5, fontSize: '0.8rem' };
 
@@ -173,12 +164,7 @@ export const BuzzerDiagnosticsPage = () => {
   // ---------------------------------------------------------------------------
 
   useEffect(() => {
-    const socket = new WebSocket(getBuzzerSocketUrl());
-    socket.onopen  = () => setConnected(true);
-    socket.onclose = () => setConnected(false);
-    socket.onerror = () => setConnected(false);
-
-    socket.onmessage = (ev) => {
+    const onMessage = (ev: MessageEvent<string>) => {
       const msg = JSON.parse(ev.data) as BuzzerEvent;
       setEventLog(prev => [...prev, msg].slice(-MAX_LOG));
 
@@ -217,7 +203,7 @@ export const BuzzerDiagnosticsPage = () => {
       }
     };
 
-    return () => socket.close();
+    return connectBuzzerSocket({ onMessage, onConnectionChange: setConnected });
   }, []);
 
   // Scroll log to bottom

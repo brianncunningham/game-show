@@ -5,6 +5,7 @@ import { createSave, deleteSave, listSaves, loadSave, patchSaveConfig, updateSav
 import type { GameSaveConfig } from '../../shared/services/gameSaveService.js';
 import { addKnownPlayers, deleteKnownPlayer, listKnownPlayers } from '../../shared/services/knownPlayersService.js';
 import { sendToPico } from '../../shared/buzzer/inputs/hardwareInput.js';
+import { getActiveJudgeUrl } from '../../shared/buzzer/judgeRouter.js';
 
 const router = Router();
 
@@ -24,11 +25,11 @@ function teamColor(teamId: string | null | undefined): number[] {
 
 /**
  * Send an LED_EFFECT to the Pico.
- * - If JUDGE_URL is set (VPS): forward via HTTP POST to the Pi's /api/buzzer/led-effect.
+ * - With a remote judge: forward via HTTP POST to its /api/buzzer/led-effect.
  * - Otherwise (Pi itself): write directly to serial via sendToPico.
  */
 function piLed(params: Record<string, unknown>): void {
-  const judgeUrl = process.env['JUDGE_URL'];
+  const judgeUrl = getActiveJudgeUrl();
   if (judgeUrl) {
     try {
       const u = new URL(judgeUrl);
