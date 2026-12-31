@@ -44,7 +44,6 @@ const live = () => sources.filter((s) => s.up);
 let win = null; // {id, eligible, penalty, steal, state}
 let opening = null; // {id, held}: an open-window on its way to the sources
 const watchers = new Set(); // the game server's /ws/buzzer sockets
-let watcherSession = 0;
 
 const event = (type, payload) =>
   JSON.stringify({ type, timestamp: new Date().toISOString(), payload });
@@ -98,9 +97,8 @@ async function post(source, path, body) {
 // source in an unknown state, so it is dropped and joins afresh.
 function tell(source, path, body) {
   const ws = source.ws;
-  const session = watcherSession;
   const done = source.queue.then(async () => {
-    if (source.ws !== ws || !source.up || session !== watcherSession) return false;
+    if (source.ws !== ws || !source.up) return false;
     try {
       await post(source, path, body);
       return true;
@@ -141,6 +139,7 @@ const openBody = () => ({
 });
 
 function fromSource(source, { type, payload: p }) {
+  if (watchers.size === 0) return;
   if (type === 'BUZZ_RECEIVED') return emit(type, p);
   if (type === 'BUZZ_REJECTED') return emit(type, p);
   if (opening && opening.id === p?.windowId && (type === 'BUZZ_EARLY' || type === 'BUZZ_ACCEPTED')) {
@@ -170,7 +169,7 @@ function fromSource(source, { type, payload: p }) {
     log(`${source.name}: ${p.controllerId} was locked out, reopening`);
     emit('BUZZ_REJECTED', { windowId: p.windowId, controllerId: p.controllerId, reason: 'INELIGIBLE' });
     inTurn(() => {
-      if (win?.id !== p.windowId || win.state === 'LOCKED') return;
+      if (watchers.size === 0 || win?.id !== p.windowId || win.state === 'LOCKED') return;
       // An empty list would let everyone in; here it means no one is left.
       if (!win.eligible.length) return void tell(source, 'close-window', { windowId: win.id });
       tell(source, 'open-window', openBody());
@@ -207,7 +206,7 @@ function connect(source) {
       if (source.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
       source.up = true;
       log(`${source.name}: connected`);
-      if (!watchers.size) return;
+      if (watchers.size === 0) return;
       if (win && win.state !== 'LOCKED') {
         tell(source, 'open-window', openBody());
         if (win.state === 'ARMED') tell(source, 'arm-window', { windowId: win.id });
@@ -346,14 +345,7 @@ http.on('upgrade', (req, socket, head) => {
   if (req.url !== '/ws/buzzer') return socket.destroy();
   game.handleUpgrade(req, socket, head, (ws) => {
     watchers.add(ws);
-    ws.on('close', () => {
-      watchers.delete(ws);
-      if (!watchers.size) {
-        watcherSession++;
-        win = null;
-        void inTurn(() => { win = null; });
-      }
-    });
+    ws.on('close', () => watchers.delete(ws));
     ws.on('error', () => {});
     ws.send(event('WINDOW_STATE', state()));
   });
