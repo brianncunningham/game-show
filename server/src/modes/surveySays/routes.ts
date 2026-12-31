@@ -5,6 +5,7 @@ import { createSSSave, deleteSSSave, listSSSaves, loadSSSave, patchSSSaveConfig,
 import { addKnownPlayers, deleteKnownPlayer, listKnownPlayers } from '../../shared/services/knownPlayersService.js';
 import { sendToPico } from '../../shared/buzzer/inputs/hardwareInput.js';
 import { judgeController } from '../../shared/buzzer/judgeController.js';
+import { getActiveJudgeUrl } from '../../shared/buzzer/judgeRouter.js';
 import type { SurveySaysConfig, SurveyTeam } from './types.js';
 
 const router = Router();
@@ -52,7 +53,7 @@ export function handlePiBuzzAccepted(windowId: string | null, controllerId: stri
 }
 
 judgeController.onEvent((event) => {
-  if (IS_PI) return;  // Pi is a dumb relay — VPS sniffer handles game logic
+  if (IS_PI || getActiveJudgeUrl()) return;
   if (event.type !== 'BUZZ_ACCEPTED') return;
   const payload = event.payload as { windowId: string | null; controllerId: string };
   if (payload.windowId === 'ss-wand-test') {
@@ -95,7 +96,7 @@ function faceOffWandIds(): string[] {
  * diagnosable instead of silently swallowed.
  */
 function piJudge(path: string, body: Record<string, unknown>, attempt = 1): Promise<boolean> {
-  const judgeUrl = process.env['JUDGE_URL'];
+  const judgeUrl = getActiveJudgeUrl();
   if (!judgeUrl) return Promise.resolve(true); // local mode: VPS judge handles it directly
 
   const attemptOnce = (): Promise<boolean> => new Promise((resolve) => {
@@ -128,6 +129,7 @@ function piJudge(path: string, body: Record<string, unknown>, attempt = 1): Prom
 
   return attemptOnce().then(async (ok) => {
     if (ok) return true;
+    if (getActiveJudgeUrl() !== judgeUrl) return false;
     if (attempt < 2) {
       console.warn(`[SS] piJudge ${path} retrying (attempt ${attempt + 1})...`);
       return piJudge(path, body, attempt + 1);
@@ -138,7 +140,7 @@ function piJudge(path: string, body: Record<string, unknown>, attempt = 1): Prom
 }
 
 function piLed(params: Record<string, unknown>): void {
-  const judgeUrl = process.env['JUDGE_URL'];
+  const judgeUrl = getActiveJudgeUrl();
   if (judgeUrl) {
     try {
       const u = new URL(judgeUrl);

@@ -36,7 +36,7 @@ const check = (name, ok, info = '') => {
 const children = [];
 function start(file, cwd, env) {
   const clean = { ...process.env };
-  for (const k of ['PORT', 'HUB_HOST', 'PI_HOST', 'HUB_TLS_CERT', 'HUB_TLS_KEY', 'JUDGE_URL', 'BIND_ADDR', 'HARDWARE_INPUT', 'GAME_URL']) delete clean[k];
+  for (const k of ['PORT', 'HUB_HOST', 'PI_HOST', 'HUB_TLS_CERT', 'HUB_TLS_KEY', 'JUDGE_URL', 'WIRED_JUDGE_URL', 'BUZZAIR_JUDGE_URL', 'HUB_JUDGE_URL', 'HARDWARE_SOURCE', 'BIND_ADDR', 'HARDWARE_INPUT', 'GAME_URL']) delete clean[k];
   const c = spawn(process.execPath, [file], { cwd, env: { ...clean, ...env }, stdio: process.env.LOUD ? 'inherit' : 'ignore' });
   children.push(c);
   return c;
@@ -103,6 +103,14 @@ function listen(port) {
   });
 }
 const sources = async () => (await fetch(`http://127.0.0.1:${APP}/api/buzzer/sources`)).json();
+const selection = async (source) => {
+  const response = await fetch(`http://127.0.0.1:${APP}/api/buzzer-source`, source === undefined ? {} : {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ source }),
+  });
+  return { code: response.status, ...await response.json() };
+};
 const until = async (fn, ms = 12000) => {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) if (await fn().catch(() => false)) return true;
   return false;
@@ -112,7 +120,13 @@ try {
   game(PI);
   start(RELAY_JS, dirname(RELAY_JS), { HIVE_TOKEN: 't', HUB_PORT: RELAY_HUB, PI_PORT: RELAY, GAME_URL: `http://127.0.0.1:${APP}` });
   let hub = start(join(here, 'hub.mjs'), here, { HUB_PORT: HUB, SOURCES: `wired=http://127.0.0.1:${PI_LINK},buzzair=http://127.0.0.1:${RELAY}` });
-  game(APP, { JUDGE_URL: `http://127.0.0.1:${HUB}` });
+  const hubUrl = `http://127.0.0.1:${HUB}`;
+  game(APP, {
+    JUDGE_URL: hubUrl,
+    HUB_JUDGE_URL: hubUrl,
+    WIRED_JUDGE_URL: `http://127.0.0.1:${PI_LINK}`,
+    BUZZAIR_JUDGE_URL: `http://127.0.0.1:${RELAY}`,
+  });
   game(REF);
   await sleep(3000);
   await bridgeOn();
@@ -194,6 +208,9 @@ try {
   // The Bridge drops out.
   bridge.terminate();
   await until(async () => !(await sources()).buzzair);
+  const partial = await selection();
+  check('source status distinguishes an offline Bridge and a partial hub',
+    partial.statuses.buzzair.detail === 'Bridge offline' && partial.statuses.both.detail === 'Wired only', partial);
   await round(() => wired('4'));
   check('BuzzAir off: wired still plays', seen('BUZZ_ACCEPTED').join() === '4');
   // It comes back into an armed round.
@@ -219,6 +236,8 @@ try {
   bridge.terminate();
   await until(async () => { const s = await sources(); return !s.buzzair && !s.wired; });
   check('nothing connected: the game gets 503', (await post(APP, 'reset')).startsWith('503'));
+  const offline = await selection();
+  check('the hub is offline when neither source can play', !offline.statuses.both.connected, offline);
   frozen = false; cut();
   await bridgeOn();
   await until(async () => { const s = await sources(); return s.buzzair && s.wired; });
@@ -269,6 +288,31 @@ try {
   const at = x.findIndex((e, i) => e !== y[i]);
   check(`parity: ${STEPS} commands, ${x.length} events, same as his own judge`, at < 0 && x.length === y.length && !replies,
     `event ${at}: ${x.slice(at - 2, at + 2)} | ${y.slice(at - 2, at + 2)}; ${x.length}/${y.length}; replies ${replies}`);
+
+  await bridgeOn();
+  await until(async () => (await sources()).buzzair);
+  await post(APP, 'reset');
+  const initial = await selection();
+  check('the configured hub starts selected with all sources connected',
+    initial.source === 'both' && initial.activeUrl === hubUrl && Object.values(initial.statuses).every(s => s.connected), initial);
+  check('invalid source is rejected without changing the routing',
+    (await selection('invalid')).code === 400 && (await selection()).source === 'both');
+  async function switchTo(source) {
+    const closed = new Promise(resolve => host.once('close', resolve));
+    const result = await selection(source);
+    check(`switch to ${source} closes the old host socket`,
+      result.source === source && await Promise.race([closed, sleep(1500)]) === 1012, result);
+    host = await listen(APP);
+  }
+  await switchTo('buzzair');
+  await round(() => air('12'));
+  check('BuzzAir selection routes HTTP and WebSocket traffic to the relay', seen('BUZZ_ACCEPTED').join() === '12');
+  await switchTo('wired');
+  await round(() => wired('3'));
+  check('Wired selection routes HTTP and WebSocket traffic to the Pi', seen('BUZZ_ACCEPTED').join() === '3');
+  await switchTo('both');
+  await round(() => air('12'));
+  check('Both can be reselected without restarting the game', seen('BUZZ_ACCEPTED').join() === '12');
 } catch (e) {
   check('ran to the end', false, e.stack);
 } finally {

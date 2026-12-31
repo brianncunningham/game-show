@@ -11,6 +11,7 @@ import DeleteIcon from '@mui/icons-material/Delete';
 import DownloadDoneIcon from '@mui/icons-material/DownloadDone';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import SaveIcon from '@mui/icons-material/Save';
+import { HardwareSourceSelector } from '../../features/buzzer/HardwareSourceSelector';
 import type { TToTOState, TToTORound, TToTOQuestion, TToTOFlavor, TToTOConfig } from './types';
 import { FLAVOR_LABELS } from './types';
 import {
@@ -809,6 +810,7 @@ function Settings({ state, onRefresh }: { state: TToTOState; onRefresh: () => Pr
                 </Button>
               ))}
             </Stack>
+            {config.buzzerMode !== 'manual' && <HardwareSourceSelector />}
             <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
               <Typography variant="caption" sx={{ color: 'text.secondary', mr: 0.5 }}>Steal mode:</Typography>
               <Button size="small" variant={config.stealMode === 'EXCLUSIVE' ? 'contained' : 'outlined'} color="secondary"

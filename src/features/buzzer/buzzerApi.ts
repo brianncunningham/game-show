@@ -1,6 +1,4 @@
-const BASE = (import.meta.env['VITE_JUDGE_URL'] as string | undefined)
-  ? `${import.meta.env['VITE_JUDGE_URL'] as string}/api/buzzer`
-  : '/api/buzzer';
+const BASE = '/api/buzzer';
 
 // ---------------------------------------------------------------------------
 // Protocol v2 — window-based commands

@@ -7,7 +7,7 @@
  *
  * Only active when buzzerMode is 'phone' or 'hardware'.
  *
- * The socket reconnects by itself (1 s, 2 s, 4 s … up to 10 s apart) when it
+ * The socket reconnects by itself (see connectBuzzerSocket) when it
  * drops — the judge may be across Wi-Fi and the internet. Recording the
  * winner is retried; if it still fails, the hook reports the winner as
  * unrecorded so the host can record it by hand instead of the round sticking.
@@ -15,18 +15,9 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { BuzzerMode } from '../../modes/nameThatTune/types';
+import { connectBuzzerSocket } from './buzzerConnection';
 
 const GAME_API = '/api/game-show';
-
-const getBuzzerSocketUrl = () => {
-  const judgeUrl = import.meta.env['VITE_JUDGE_URL'] as string | undefined;
-  if (judgeUrl) return judgeUrl.replace(/^http/, 'ws') + '/ws/buzzer';
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const host = window.location.port === '4174'
-    ? `${window.location.hostname}:3001`
-    : window.location.host;
-  return `${protocol}//${host}/ws/buzzer`;
-};
 
 interface JudgeMessage {
   type: string;
@@ -50,7 +41,6 @@ export interface BuzzerJudgeStatus {
   retryRecordWinner: () => void;
 }
 
-const RECONNECT_MAX_MS = 10_000;
 /** Delays between tries when recording the winner (first try is immediate). */
 const RECORD_RETRY_DELAYS_MS = [500, 1500];
 
@@ -91,30 +81,10 @@ export const useBuzzerJudge = ({ buzzerMode, onBuzzAccepted, onBuzzEarly }: UseB
       return;
     }
 
-    let socket: WebSocket | null = null;
     let cancelled = false;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-    let reconnectDelayMs = 1000;
-
-    const connect = () => {
-      socket = new WebSocket(getBuzzerSocketUrl());
-
-      socket.onopen = () => {
-        if (cancelled) return;
-        reconnectDelayMs = 1000;
-        setConnected(true);
-      };
-
-      socket.onclose = () => {
-        if (cancelled) return;
-        setConnected(false);
-        console.warn(`[BuzzerJudge] WebSocket closed — reconnecting in ${reconnectDelayMs / 1000}s`);
-        reconnectTimer = setTimeout(connect, reconnectDelayMs);
-        reconnectDelayMs = Math.min(reconnectDelayMs * 2, RECONNECT_MAX_MS);
-      };
-
-      socket.onmessage = (event: MessageEvent<string>) => {
-        if (cancelled) return;
+    const disconnect = connectBuzzerSocket({
+      onConnectionChange: setConnected,
+      onMessage: (event) => {
         let msg: JudgeMessage;
         try {
           msg = JSON.parse(event.data) as JudgeMessage;
@@ -141,20 +111,12 @@ export const useBuzzerJudge = ({ buzzerMode, onBuzzAccepted, onBuzzEarly }: UseB
             onBuzzEarlyRef.current?.(windowId, controllerId);
           }
         }
-      };
-
-      // An error is always followed by onclose, which schedules the reconnect.
-      socket.onerror = () => {
-        if (!cancelled) console.warn('[BuzzerJudge] WebSocket error');
-      };
-    };
-
-    connect();
+      },
+    });
 
     return () => {
       cancelled = true;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      socket?.close();
+      disconnect();
       setConnected(false);
     };
   }, [buzzerMode, recordWinner]);

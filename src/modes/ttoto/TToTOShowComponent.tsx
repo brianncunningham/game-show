@@ -14,6 +14,7 @@ import { useGameEventOverlay, GameEventOverlay } from './GameOverlays';
 import { fitTextToWidth, fixedCharWidth } from './fitText';
 import { playMissSound, playRevealSound, playCorrectSound, playVictorySound, playBuzzSound, playStealWindowOpenSound, playTriageAlertSound, playMediaRevealSound, playMediaFile } from './sounds';
 import { useAutoReloadOnNewBuild } from '../../shared/hooks/useAutoReloadOnNewBuild';
+import { connectBuzzerSocket } from '../../features/buzzer/buzzerConnection';
 
 // Fixed content width all 3 answer panels share (see the answer-panel flex fix below) —
 // 1600 stage minus 64px outer margin minus 40px of inter-panel gap, split 3 ways, minus
@@ -1200,14 +1201,6 @@ function ComboScreen({ state }: { state: TToTOState }) {
 
 const WAND_FLASH_MS = 1200;
 
-const getBuzzerWsUrl = () => {
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const host = window.location.port === '4174'
-    ? `${window.location.hostname}:3001`
-    : window.location.host;
-  return `${protocol}//${host}/ws/buzzer`;
-};
-
 function TToTOWandTestOverlay({ teams, controllerAssignments }: {
   teams: [TToTOTeam, TToTOTeam]; controllerAssignments: ControllerAssignment[];
 }) {
@@ -1223,8 +1216,7 @@ function TToTOWandTestOverlay({ teams, controllerAssignments }: {
   eligibleIdsRef.current = eligibleIds;
 
   useEffect(() => {
-    const ws = new WebSocket(getBuzzerWsUrl());
-    ws.onmessage = (ev) => {
+    const onMessage = (ev: MessageEvent<string>) => {
       try {
         const msg = JSON.parse(ev.data as string) as { type: string; payload: Record<string, unknown> };
         if (msg.type === 'BUZZ_RECEIVED') {
@@ -1247,8 +1239,9 @@ function TToTOWandTestOverlay({ teams, controllerAssignments }: {
         }
       } catch { /* ignore */ }
     };
+    const disconnect = connectBuzzerSocket({ onMessage });
     return () => {
-      ws.close();
+      disconnect();
       timersRef.current.forEach(t => clearTimeout(t));
       timersRef.current.clear();
     };
