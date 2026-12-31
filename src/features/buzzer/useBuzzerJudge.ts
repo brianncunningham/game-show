@@ -6,9 +6,14 @@
  * On BUZZ_EARLY: logs to console (app penalty handling is future work).
  *
  * Only active when buzzerMode is 'phone' or 'hardware'.
+ *
+ * The socket reconnects by itself (1 s, 2 s, 4 s … up to 10 s apart) when it
+ * drops — the judge may be across Wi-Fi and the internet. Recording the
+ * winner is retried; if it still fails, the hook reports the winner as
+ * unrecorded so the host can record it by hand instead of the round sticking.
  */
 
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { BuzzerMode } from '../../modes/nameThatTune/types';
 
 const GAME_API = '/api/game-show';
@@ -36,20 +41,77 @@ interface UseBuzzerJudgeOptions {
   onBuzzEarly?: (windowId: string, controllerId: string) => void;
 }
 
-export const useBuzzerJudge = ({ buzzerMode, onBuzzAccepted, onBuzzEarly }: UseBuzzerJudgeOptions) => {
+export interface BuzzerJudgeStatus {
+  /** True while the judge socket is open. Always false in manual mode. */
+  connected: boolean;
+  /** A controller the judge accepted but the game could not record, or null. */
+  unrecordedWinner: string | null;
+  /** Try recording the unrecorded winner again. */
+  retryRecordWinner: () => void;
+}
+
+const RECONNECT_MAX_MS = 10_000;
+/** Delays between tries when recording the winner (first try is immediate). */
+const RECORD_RETRY_DELAYS_MS = [500, 1500];
+
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+export const useBuzzerJudge = ({ buzzerMode, onBuzzAccepted, onBuzzEarly }: UseBuzzerJudgeOptions): BuzzerJudgeStatus => {
   const onBuzzAcceptedRef = useRef(onBuzzAccepted);
   const onBuzzEarlyRef = useRef(onBuzzEarly);
   onBuzzAcceptedRef.current = onBuzzAccepted;
   onBuzzEarlyRef.current = onBuzzEarly;
 
+  const [connected, setConnected] = useState(false);
+  const [unrecordedWinner, setUnrecordedWinner] = useState<string | null>(null);
+
+  /** POST the winner to the game, retrying; on final failure mark it unrecorded. */
+  const recordWinner = useCallback(async (controllerId: string) => {
+    const url = `${GAME_API}/buzz/controller/${encodeURIComponent(controllerId)}`;
+    for (let attempt = 0; attempt <= RECORD_RETRY_DELAYS_MS.length; attempt++) {
+      if (attempt > 0) await sleep(RECORD_RETRY_DELAYS_MS[attempt - 1]);
+      try {
+        const r = await fetch(url, { method: 'POST', credentials: 'include' });
+        if (r.ok) {
+          setUnrecordedWinner(current => (current === controllerId ? null : current));
+          onBuzzAcceptedRef.current?.(controllerId);
+          return;
+        }
+        console.warn(`[BuzzerJudge] buzz/controller/${controllerId} responded ${r.status} (try ${attempt + 1})`);
+      } catch (err) {
+        console.warn(`[BuzzerJudge] buzz/controller/${controllerId} failed (try ${attempt + 1})`, err);
+      }
+    }
+    setUnrecordedWinner(controllerId);
+  }, []);
+
   useEffect(() => {
-    if (buzzerMode === 'manual') return;
+    if (buzzerMode === 'manual') {
+      setConnected(false);
+      return;
+    }
 
     let socket: WebSocket | null = null;
     let cancelled = false;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let reconnectDelayMs = 1000;
 
     const connect = () => {
       socket = new WebSocket(getBuzzerSocketUrl());
+
+      socket.onopen = () => {
+        if (cancelled) return;
+        reconnectDelayMs = 1000;
+        setConnected(true);
+      };
+
+      socket.onclose = () => {
+        if (cancelled) return;
+        setConnected(false);
+        console.warn(`[BuzzerJudge] WebSocket closed — reconnecting in ${reconnectDelayMs / 1000}s`);
+        reconnectTimer = setTimeout(connect, reconnectDelayMs);
+        reconnectDelayMs = Math.min(reconnectDelayMs * 2, RECONNECT_MAX_MS);
+      };
 
       socket.onmessage = (event: MessageEvent<string>) => {
         if (cancelled) return;
@@ -64,16 +126,7 @@ export const useBuzzerJudge = ({ buzzerMode, onBuzzAccepted, onBuzzEarly }: UseB
           const controllerId = msg.payload.controllerId as string | undefined;
           if (!controllerId) return;
           console.log(`[BuzzerJudge] BUZZ_ACCEPTED controllerId=${controllerId} — resolving to team`);
-          void fetch(`${GAME_API}/buzz/controller/${encodeURIComponent(controllerId)}`, {
-            method: 'POST',
-            credentials: 'include',
-          }).then(r => {
-            if (!r.ok) {
-              console.warn(`[BuzzerJudge] buzz/controller/${controllerId} responded ${r.status}`);
-            } else {
-              onBuzzAcceptedRef.current?.(controllerId);
-            }
-          });
+          void recordWinner(controllerId);
         }
 
         if (msg.type === 'BUZZ_EARLY') {
@@ -90,10 +143,9 @@ export const useBuzzerJudge = ({ buzzerMode, onBuzzAccepted, onBuzzEarly }: UseB
         }
       };
 
+      // An error is always followed by onclose, which schedules the reconnect.
       socket.onerror = () => {
-        if (!cancelled) {
-          console.warn('[BuzzerJudge] WebSocket error — will not reconnect automatically');
-        }
+        if (!cancelled) console.warn('[BuzzerJudge] WebSocket error');
       };
     };
 
@@ -101,7 +153,15 @@ export const useBuzzerJudge = ({ buzzerMode, onBuzzAccepted, onBuzzEarly }: UseB
 
     return () => {
       cancelled = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       socket?.close();
+      setConnected(false);
     };
-  }, [buzzerMode]);
+  }, [buzzerMode, recordWinner]);
+
+  const retryRecordWinner = useCallback(() => {
+    if (unrecordedWinner) void recordWinner(unrecordedWinner);
+  }, [unrecordedWinner, recordWinner]);
+
+  return { connected, unrecordedWinner, retryRecordWinner };
 };
