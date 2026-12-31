@@ -6,6 +6,7 @@ import {
 } from './saveService.js';
 import { sendToPico } from '../../shared/buzzer/inputs/hardwareInput.js';
 import { judgeController } from '../../shared/buzzer/judgeController.js';
+import { getActiveJudgeUrl } from '../../shared/buzzer/judgeRouter.js';
 import { addKnownPlayers, deleteKnownPlayer, listKnownPlayers } from '../../shared/services/knownPlayersService.js';
 import type { TToTOConfig, TToTOChoiceKey, TToTORound, TToTOTeam, TToTOState } from './types.js';
 
@@ -78,10 +79,10 @@ function allTeamIds(): string[] {
 /**
  * Relay a buzzer command to the Pi's judge over HTTP. Awaits the response and retries
  * once on failure (network hiccup / Pi busy). No-op (resolves true) when not running
- * behind a JUDGE_URL relay (local dev/simulation — the judge runs in this same process).
+ * with a remote judge (local dev/simulation runs the judge in this same process).
  */
 function piJudge(path: string, body: Record<string, unknown>, attempt = 1): Promise<boolean> {
-  const judgeUrl = process.env['JUDGE_URL'];
+  const judgeUrl = getActiveJudgeUrl();
   if (!judgeUrl) return Promise.resolve(true);
 
   const attemptOnce = (): Promise<boolean> => new Promise((resolve) => {
@@ -114,6 +115,7 @@ function piJudge(path: string, body: Record<string, unknown>, attempt = 1): Prom
 
   return attemptOnce().then(async (ok) => {
     if (ok) return true;
+    if (getActiveJudgeUrl() !== judgeUrl) return false;
     if (attempt < 2) return piJudge(path, body, attempt + 1);
     console.error(`[TToTO] piJudge ${path} FAILED after ${attempt} attempts — hardware buzzers may not be armed! body=${JSON.stringify(body)}`);
     return false;
@@ -160,7 +162,7 @@ function clearStealTimer(): void {
 }
 
 function piLed(params: Record<string, unknown>): void {
-  const judgeUrl = process.env['JUDGE_URL'];
+  const judgeUrl = getActiveJudgeUrl();
   if (judgeUrl) {
     try {
       const u = new URL(judgeUrl);
@@ -229,9 +231,9 @@ function handleWandTestBuzz(controllerId: string): void {
 
 /**
  * Single entry point for a BUZZ_ACCEPTED event, regardless of source:
- *  - Local/simulated (no JUDGE_URL): the judgeController.onEvent() listener below calls
+ *  - Local/simulated: the judgeController.onEvent() listener below calls
  *    this directly, since the judge runs in this same process.
- *  - Real deployed hardware (Pi + VPS split, JUDGE_URL set): the Pi only relays raw
+ *  - Remote hardware: the Pi only relays raw
  *    buzzes — it doesn't run game logic (see IS_PI below) — so the VPS's "PiSniffer"
  *    (server/src/index.ts) imports and calls this exported function directly with the
  *    event it received over the Pi's /ws/buzzer socket. Mirrors Survey Says's exported
@@ -243,7 +245,7 @@ export function handlePiBuzzAccepted(windowId: string | null, controllerId: stri
 }
 
 judgeController.onEvent((event) => {
-  if (IS_PI) return; // Pi is a dumb relay — VPS sniffer handles game logic
+  if (IS_PI || getActiveJudgeUrl()) return;
   if (event.type !== 'BUZZ_ACCEPTED') return;
   const { windowId, controllerId } = event.payload as { windowId: string | null; controllerId: string };
   handlePiBuzzAccepted(windowId, controllerId);

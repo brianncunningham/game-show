@@ -24,18 +24,11 @@ import {
 } from './api';
 import type { SSSaveMeta } from './api';
 import { ledEffect } from '../../features/buzzer/buzzerApi';
+import { connectBuzzerSocket } from '../../features/buzzer/buzzerConnection';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 const TEAM_COLORS = ['#00e5ff', '#ff6a00'] as const;
-
-const getBuzzerSocketUrl = () => {
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const host = window.location.port === '4174'
-    ? `${window.location.hostname}:3001`
-    : window.location.host;
-  return `${protocol}//${host}/ws/buzzer`;
-};
 
 interface BuzzerWindowState {
   windowId: string | null;
@@ -69,24 +62,12 @@ export const SSHostComponent = () => {
   const [buzzerWindow, setBuzzerWindow] = useState<BuzzerWindowState>({ windowId: null, windowState: 'IDLE' });
   const [buzzerSocketConnected, setBuzzerSocketConnected] = useState(false);
 
-  // Live buzzer window state (real hardware ARM/LOCKED state, via /ws/buzzer proxy to the Pi
-  // judge when JUDGE_URL is set on the server). Lets the host visually confirm buzzers are
+  // Live buzzer window state from the active judge. Lets the host visually confirm buzzers are
   // actually armed for the face-off, instead of just assuming the relay to the Pi succeeded.
   useEffect(() => {
-    let ws: WebSocket | null = null;
-    let cancelled = false;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const connect = () => {
-      if (cancelled) return;
-      ws = new WebSocket(getBuzzerSocketUrl());
-      ws.onopen = () => setBuzzerSocketConnected(true);
-      ws.onclose = () => {
-        setBuzzerSocketConnected(false);
-        if (!cancelled) reconnectTimer = setTimeout(connect, 2000);
-      };
-      ws.onerror = () => { /* onclose will fire too */ };
-      ws.onmessage = (ev) => {
+    return connectBuzzerSocket({
+      onConnectionChange: setBuzzerSocketConnected,
+      onMessage: (ev) => {
         try {
           const msg = JSON.parse(ev.data as string) as { type: string; payload: Record<string, unknown> };
           if (msg.type === 'WINDOW_STATE') {
@@ -97,15 +78,8 @@ export const SSHostComponent = () => {
             });
           }
         } catch { /* ignore malformed */ }
-      };
-    };
-    connect();
-
-    return () => {
-      cancelled = true;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      ws?.close();
-    };
+      },
+    });
   }, []);
 
   const refresh = useCallback(async () => {

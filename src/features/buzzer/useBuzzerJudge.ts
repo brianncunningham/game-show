@@ -10,18 +10,9 @@
 
 import { useEffect, useRef } from 'react';
 import type { BuzzerMode } from '../../modes/nameThatTune/types';
+import { connectBuzzerSocket } from './buzzerConnection';
 
 const GAME_API = '/api/game-show';
-
-const getBuzzerSocketUrl = () => {
-  const judgeUrl = import.meta.env['VITE_JUDGE_URL'] as string | undefined;
-  if (judgeUrl) return judgeUrl.replace(/^http/, 'ws') + '/ws/buzzer';
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const host = window.location.port === '4174'
-    ? `${window.location.hostname}:3001`
-    : window.location.host;
-  return `${protocol}//${host}/ws/buzzer`;
-};
 
 interface JudgeMessage {
   type: string;
@@ -45,14 +36,9 @@ export const useBuzzerJudge = ({ buzzerMode, onBuzzAccepted, onBuzzEarly }: UseB
   useEffect(() => {
     if (buzzerMode === 'manual') return;
 
-    let socket: WebSocket | null = null;
     let cancelled = false;
-
-    const connect = () => {
-      socket = new WebSocket(getBuzzerSocketUrl());
-
-      socket.onmessage = (event: MessageEvent<string>) => {
-        if (cancelled) return;
+    const disconnect = connectBuzzerSocket({
+      onMessage: (event) => {
         let msg: JudgeMessage;
         try {
           msg = JSON.parse(event.data) as JudgeMessage;
@@ -70,7 +56,7 @@ export const useBuzzerJudge = ({ buzzerMode, onBuzzAccepted, onBuzzEarly }: UseB
           }).then(r => {
             if (!r.ok) {
               console.warn(`[BuzzerJudge] buzz/controller/${controllerId} responded ${r.status}`);
-            } else {
+            } else if (!cancelled) {
               onBuzzAcceptedRef.current?.(controllerId);
             }
           });
@@ -88,20 +74,12 @@ export const useBuzzerJudge = ({ buzzerMode, onBuzzAccepted, onBuzzEarly }: UseB
             onBuzzEarlyRef.current?.(windowId, controllerId);
           }
         }
-      };
-
-      socket.onerror = () => {
-        if (!cancelled) {
-          console.warn('[BuzzerJudge] WebSocket error — will not reconnect automatically');
-        }
-      };
-    };
-
-    connect();
+      },
+    });
 
     return () => {
       cancelled = true;
-      socket?.close();
+      disconnect();
     };
   }, [buzzerMode]);
 };

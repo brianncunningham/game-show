@@ -10,6 +10,7 @@ import PeopleIcon from '@mui/icons-material/People';
 import CasinoIcon from '@mui/icons-material/Casino';
 import SettingsBackupRestoreIcon from '@mui/icons-material/SettingsBackupRestore';
 import SaveIcon from '@mui/icons-material/Save';
+import { HardwareSourceSelector } from '../../features/buzzer/HardwareSourceSelector';
 import type { SurveySaysState, SurveyBoard, SurveySaysConfig } from './types';
 import {
   getState, updateConfig, setTeamName, setBoards,
@@ -268,6 +269,7 @@ function Settings({ state, onRefresh }: { state: SurveySaysState; onRefresh: () 
                 </Button>
               ))}
             </Stack>
+            {config.buzzerMode !== 'manual' && <HardwareSourceSelector />}
           </Stack>
         </CardContent>
       </Card>

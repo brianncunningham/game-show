@@ -5,11 +5,10 @@
  * Sends a STATE snapshot on each new connection.
  */
 
-import type { Server as HttpServer } from 'http';
 import { WebSocket } from 'ws';
 import { judgeController } from './judgeController.js';
 import { gameShowStore } from '../../modes/nameThatTune/store.js';
-import { registerWsPath, initWebSocketManager } from '../services/webSocketManager.js';
+import { getActiveJudgeUrl } from './judgeRouter.js';
 import type { JudgeToAppMessage } from './types.js';
 
 const sockets = new Set<WebSocket>();
@@ -23,10 +22,9 @@ const broadcast = (message: JudgeToAppMessage) => {
   }
 };
 
-export const attachBuzzerSocket = (server: HttpServer): void => {
-  initWebSocketManager(server);
-
+export const initLocalBuzzerEvents = (): void => {
   judgeController.onEvent((message) => {
+    if (getActiveJudgeUrl()) return;
     // Clear penalties when a new window opens (client handles adding via API on BUZZ_EARLY)
     if (message.type === 'WINDOW_STATE') {
       const payload = message.payload as { windowState: string; isSteal?: boolean; eligibleControllers?: string[] };
@@ -50,15 +48,15 @@ export const attachBuzzerSocket = (server: HttpServer): void => {
     }
     broadcast(message);
   });
+};
 
-  registerWsPath('/ws/buzzer', (socket) => {
-    sockets.add(socket);
-    const { windowId, windowState } = judgeController.getWindowState();
-    socket.send(JSON.stringify({
-      type: 'WINDOW_STATE',
-      timestamp: new Date().toISOString(),
-      payload: { windowId, windowState },
-    }));
-    socket.on('close', () => sockets.delete(socket));
-  });
+export const connectLocalBuzzerClient = (socket: WebSocket): void => {
+  sockets.add(socket);
+  const { windowId, windowState } = judgeController.getWindowState();
+  socket.send(JSON.stringify({
+    type: 'WINDOW_STATE',
+    timestamp: new Date().toISOString(),
+    payload: { windowId, windowState },
+  }));
+  socket.on('close', () => sockets.delete(socket));
 };

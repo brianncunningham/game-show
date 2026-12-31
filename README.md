@@ -55,6 +55,25 @@ pm2 start "npm start" --name game-show
 pm2 save
 ```
 
+## Hardware buzzer sources
+
+On `/gameadmin`, choose Hardware (Player HW or Team HW where available) to see
+live status and switch between Wired, BuzzAir, and Both. The choice applies to
+all modes on the running game server. Switch between rounds: an open buzzer
+window is not transferred between judges. Restarting restores the configured default.
+
+Configure the upstreams on the **game server**, not in the browser:
+
+| Setting | Upstream |
+|---|---|
+| `WIRED_JUDGE_URL` | Wired Pi, e.g. `http://<pi>:3001`. Falls back to a legacy wired `JUDGE_URL`, or the in-process judge if no wired URL is configured. |
+| `BUZZAIR_JUDGE_URL` | Running BuzzAir relay (default `http://127.0.0.1:3002`). |
+| `HUB_JUDGE_URL` | Running hub configured with wired and BuzzAir inputs (default `http://127.0.0.1:3004`). |
+| `HARDWARE_SOURCE` | Optional startup selection: `wired`, `buzzair`, or `both`. Otherwise the legacy `JUDGE_URL` determines the startup selection, or Wired if unset. |
+
+The selector does not start or stop the relay or hub. Set `WIRED_JUDGE_URL`
+explicitly if the legacy `JUDGE_URL` already points at the relay or hub.
+
 ## Buzzer wand LED colors
 
 Each wand has an addressable LED (WS2812) that reflects the current game state:
