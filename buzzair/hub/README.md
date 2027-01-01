@@ -85,10 +85,12 @@ testing with Dave.
   `both` where wired and wireless players race each other for real. Within
   one kind, nothing changes.
 - **It follows how the judge works today.** The hub mirrors the early-buzz and
-  eligibility rules of `judgeController.ts`. If those change (PR 10 does),
-  the Pi, this hub and the Bridge's copy of the judge need updating together.
-  The self-test passes with PR 10 merged, but the Pi and Bridge have to match
-  too, so hold PR 10 until after Thursday's game.
+  eligibility rules of `judgeController.ts`. If those change, the Pi, this hub
+  and the Bridge's copy of the judge have to follow.
+- **PR 10 brings this hub and the game's judge to the same early-press rule.**
+  Update the game on the server and the Pi, and restart the hub, together. The
+  BuzzAir Bridge gets its matching firmware (1.2.5) afterwards; the hub works
+  with the older Bridge until then.
 - On `/buzzer-diagnostics`, a simulated press goes to the first side that is
   connected, usually the wired one.
 
