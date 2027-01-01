@@ -143,15 +143,20 @@ export const initHardwareInput = async (): Promise<void> => {
     if (port.isOpen) {
       // Strip eligibleControllers (too long) and inject penalizedControllerIds instead
       let msg: typeof event & { teamColor?: number[] } = event;
-      if (event.type === 'WINDOW_STATE' && event.payload && 'eligibleControllers' in event.payload) {
-        // eligibleControllers is the source of truth — judgeController removes early buzzers from it
-        const eligible = (event.payload as { eligibleControllers?: string[]; earlyBuzzPenalty?: boolean }).eligibleControllers ?? [];
-        const earlyBuzzPenalty = (event.payload as { earlyBuzzPenalty?: boolean }).earlyBuzzPenalty ?? false;
+      if (event.type === 'WINDOW_STATE' && event.payload &&
+          ('eligibleControllers' in event.payload || 'lockedOutControllers' in event.payload)) {
+        // eligibleControllers is the source of truth for a listed window — judgeController removes
+        // early buzzers from it, and [] means nobody is left. A window open to everyone has no
+        // list; its early buzzers come in lockedOutControllers.
+        const payload = event.payload as { eligibleControllers?: string[]; lockedOutControllers?: string[]; earlyBuzzPenalty?: boolean };
+        const earlyBuzzPenalty = payload.earlyBuzzPenalty ?? false;
         const allControllers = Array.from({ length: 15 }, (_, i) => String(i + 1));
         // Only mark controllers as failed (causes red flash on Pico) when earlyBuzzPenalty is active.
         // For penalty-free windows (Survey Says), ineligible controllers are silently ignored.
-        const failed = earlyBuzzPenalty ? allControllers.filter(c => !eligible.includes(c)) : [];
-        const { eligibleControllers: _, ...rest } = event.payload as unknown as Record<string, unknown>;
+        const failed = !earlyBuzzPenalty ? []
+          : payload.eligibleControllers ? allControllers.filter(c => !payload.eligibleControllers!.includes(c))
+          : payload.lockedOutControllers ?? [];
+        const { eligibleControllers: _, lockedOutControllers: _lockedOut, ...rest } = event.payload as unknown as Record<string, unknown>;
         msg = { ...event, payload: { ...rest, failedControllers: failed } } as unknown as typeof msg;
       }
       // Inject teamColor for BUZZ_ACCEPTED so Pico can light team color

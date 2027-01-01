@@ -46,6 +46,15 @@ export type JudgeEventListener = (message: JudgeToAppMessage) => void;
 interface ActiveWindow extends BuzzerWindow {
   state: WindowState;
   armedAt: number | null;
+  /**
+   * True when the window was opened with an empty eligibleControllers list
+   * ("everyone may buzz"). Kept separately because the list shrinks as early
+   * buzzers are removed: once it is empty it must mean "nobody left", not
+   * "everyone".
+   */
+  allEligible: boolean;
+  /** Controllers locked out of this window for buzzing early (earlyBuzzPenalty). */
+  lockedOut: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -70,7 +79,14 @@ export class JudgeController {
       console.warn(`[Judge] openWindow — closing existing window '${this.window.windowId}' first`);
       this.emitWindowClosed(this.window.windowId);
     }
-    this.window = { ...def, state: 'WAITING', armedAt: null };
+    this.window = {
+      ...def,
+      eligibleControllers: [...def.eligibleControllers],
+      state: 'WAITING',
+      armedAt: null,
+      allEligible: def.eligibleControllers.length === 0,
+      lockedOut: [],
+    };
     console.log(`[Judge] Window opened: '${def.windowId}' eligibleControllers=[${def.eligibleControllers.join(',')}] earlyBuzzPenalty=${def.earlyBuzzPenalty}`);
     this.emitWindowState();
   }
@@ -136,8 +152,10 @@ export class JudgeController {
    * Decision logic:
    *   1. Always emit BUZZ_RECEIVED (raw event log).
    *   2. No active window → reject DISABLED.
-   *   3. Eligibility check (if eligibleControllers is non-empty) → reject INELIGIBLE.
-   *   4. Window WAITING + earlyBuzzPenalty → emit BUZZ_EARLY (app handles penalty).
+   *   3. Locked out for an early buzz, or not on a listed window's
+   *      eligibleControllers → reject INELIGIBLE.
+   *   4. Window WAITING + earlyBuzzPenalty → emit BUZZ_EARLY and lock the
+   *      controller out for the rest of the window (app handles the penalty).
    *   5. Window WAITING, no penalty → reject NOT_ARMED.
    *   6. Window LOCKED → reject LOCKED.
    *   7. Window ARMED → accept, lock window, emit BUZZ_ACCEPTED.
@@ -157,8 +175,11 @@ export class JudgeController {
       return;
     }
 
-    // Eligibility check.
-    if (win.eligibleControllers.length > 0 && !win.eligibleControllers.includes(controllerId)) {
+    // Eligibility check. A controller locked out for buzzing early stays out,
+    // and on a listed window only the listed controllers may buzz — even once
+    // early buzzers have emptied the list.
+    if (win.lockedOut.includes(controllerId) ||
+        (!win.allEligible && !win.eligibleControllers.includes(controllerId))) {
       this.reject(controllerId, win.windowId, 'INELIGIBLE');
       return;
     }
@@ -167,17 +188,15 @@ export class JudgeController {
     if (win.state === 'WAITING') {
       if (win.earlyBuzzPenalty) {
         // Lock this controller out for the rest of this window
-        if (!win.eligibleControllers.includes(controllerId)) {
-          // Already locked out — just reject silently
-          this.reject(controllerId, win.windowId, 'INELIGIBLE');
-          return;
+        win.lockedOut.push(controllerId);
+        if (!win.allEligible) {
+          win.eligibleControllers = win.eligibleControllers.filter(c => c !== controllerId);
         }
-        win.eligibleControllers = win.eligibleControllers.filter(c => c !== controllerId);
         this.emit(makeBuzzerMessage<'BUZZ_EARLY', BuzzEarlyPayload>(
           'BUZZ_EARLY',
           { windowId: win.windowId, controllerId },
         ));
-        this.emitWindowState();  // re-broadcast updated eligibleControllers
+        this.emitWindowState();  // re-broadcast updated eligibleControllers / lockedOutControllers
       } else {
         this.reject(controllerId, win.windowId, 'NOT_ARMED');
       }
@@ -269,12 +288,23 @@ export class JudgeController {
 
   private emitWindowState(): void {
     const { windowId, windowState } = this.getWindowState();
-    const eligibleControllers = this.window?.eligibleControllers;
-    const earlyBuzzPenalty = this.window?.earlyBuzzPenalty ?? false;
-    const isSteal = !!(this.window?.isSteal) || (eligibleControllers?.length ?? 0) > 0;
+    const win = this.window;
+    // A listed window always sends its list, even when early buzzers have
+    // emptied it ([] = nobody left). An everyone window sends no list, as before.
+    const eligibleControllers = win && !win.allEligible ? win.eligibleControllers : undefined;
+    const lockedOutControllers = win?.lockedOut.length ? win.lockedOut : undefined;
+    const earlyBuzzPenalty = win?.earlyBuzzPenalty ?? false;
+    const isSteal = !!(win?.isSteal) || (eligibleControllers?.length ?? 0) > 0;
     this.emit(makeBuzzerMessage<'WINDOW_STATE', WindowStatePayload>(
       'WINDOW_STATE',
-      { windowId, windowState, ...(eligibleControllers?.length ? { eligibleControllers } : {}), isSteal, earlyBuzzPenalty },
+      {
+        windowId,
+        windowState,
+        ...(eligibleControllers ? { eligibleControllers } : {}),
+        ...(lockedOutControllers ? { lockedOutControllers } : {}),
+        isSteal,
+        earlyBuzzPenalty,
+      },
     ));
   }
 
