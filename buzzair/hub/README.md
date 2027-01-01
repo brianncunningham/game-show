@@ -75,6 +75,9 @@ testing with Dave.
   different numbers across both kinds. The same number on both is the same
   player, who can press either. Only one press counts, and a lockout (wrong
   answer or early press) covers both.
+- An early press, when the game has the penalty on, costs that player the rest
+  of the window, also when everyone may buzz. When everyone on the list was
+  early, no one can win. The game needs the same rule (PR 10).
 - **`both` is not proven fair.** Each side judges its own buzzers and the hub
   takes the first win to arrive. The two take different routes to the server
   (the Pi over Tailscale, BuzzAir by radio and the internet), so the gap could
