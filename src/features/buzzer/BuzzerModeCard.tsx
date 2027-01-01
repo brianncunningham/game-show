@@ -24,6 +24,7 @@ import {
 } from '@mui/material';
 import { setBuzzerMode } from '../../modes/nameThatTune/api';
 import type { BuzzerMode, ControllerAssignment, GameShowTeam } from '../../modes/nameThatTune/types';
+import { HardwareSourceSelector } from './HardwareSourceSelector';
 
 interface Props {
   buzzerMode: BuzzerMode;
@@ -65,6 +66,7 @@ export const BuzzerModeCard = ({ buzzerMode, controllerAssignments, teams }: Pro
           {/* Controller assignments + hint — only shown in hardware mode */}
           {buzzerMode === 'hardware' && (
             <Stack spacing={1}>
+              <HardwareSourceSelector />
               <Stack direction="row" spacing={2} alignItems="center">
                 <Typography variant="subtitle2" color="text.secondary">
                   Controller Assignments

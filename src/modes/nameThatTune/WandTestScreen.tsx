@@ -1,16 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Box, Typography } from '@mui/material';
+import { connectBuzzerSocket } from '../../features/buzzer/buzzerConnection';
 import type { GameShowState } from './types';
 
 const FLASH_MS = 1200;
-
-const getBuzzerSocketUrl = () => {
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const host = window.location.port === '4174'
-    ? `${window.location.hostname}:3001`
-    : window.location.host;
-  return `${protocol}//${host}/ws/buzzer`;
-};
 
 interface WandTestScreenProps {
   state: GameShowState;
@@ -21,9 +14,7 @@ export const WandTestScreen = ({ state }: WandTestScreenProps) => {
   const timersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   useEffect(() => {
-    const socket = new WebSocket(getBuzzerSocketUrl());
-
-    socket.onmessage = (ev) => {
+    const onMessage = (ev: MessageEvent<string>) => {
       try {
         const msg = JSON.parse(ev.data as string) as { type: string; payload: Record<string, unknown> };
         if (msg.type === 'BUZZ_RECEIVED') {
@@ -58,8 +49,9 @@ export const WandTestScreen = ({ state }: WandTestScreenProps) => {
       }
     };
 
+    const disconnect = connectBuzzerSocket({ onMessage });
     return () => {
-      socket.close();
+      disconnect();
       timersRef.current.forEach(t => clearTimeout(t));
       timersRef.current.clear();
     };

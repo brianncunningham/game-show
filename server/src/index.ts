@@ -4,9 +4,11 @@ import { fileURLToPath } from 'url';
 import cors from 'cors';
 import express from 'express';
 import { attachGameShowSocket } from './shared/services/gameShowSocket.js';
-import { attachBuzzerSocket } from './shared/buzzer/buzzerSocket.js';
+import { connectLocalBuzzerClient, initLocalBuzzerEvents } from './shared/buzzer/buzzerSocket.js';
 import gameShowRoutes from './modes/nameThatTune/routes.js';
 import buzzerRoutes from './shared/buzzer/buzzerRoutes.js';
+import buzzerSourceRoutes from './shared/buzzer/buzzerSourceRoutes.js';
+import { getActiveJudgeUrl, getHardwareSource, onHardwareSourceChange } from './shared/buzzer/judgeRouter.js';
 import modeRoutes from './shared/routes/modeRoutes.js';
 import buildInfoRoutes from './shared/routes/buildInfoRoutes.js';
 import { initHardwareInput } from './shared/buzzer/inputs/hardwareInput.js';
@@ -22,7 +24,8 @@ import { ttotoMode } from './modes/ttoto/index.js';
 import ttotoRoutes, { handlePiBuzzAccepted as ttotoHandlePiBuzzAccepted } from './modes/ttoto/routes.js';
 
 const PORT = Number(process.env.PORT ?? 3001);
-const JUDGE_URL = process.env['JUDGE_URL'] ?? null;
+/** How long the /api/buzzer proxy waits for the judge before answering 504. */
+const JUDGE_TIMEOUT_MS = Number(process.env['JUDGE_TIMEOUT_MS'] ?? 5000);
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DIST = join(__dirname, '../../dist');
 
@@ -36,37 +39,45 @@ app.use('/api/build-info', buildInfoRoutes);
 app.use('/api/game-show', gameShowRoutes);
 app.use('/api/survey-says', ssRoutes);
 app.use('/api/ttoto', ttotoRoutes);
+app.use('/api/buzzer-source', buzzerSourceRoutes);
+app.use('/api/buzzer', (req, res, next) => {
+  const activeUrl = getActiveJudgeUrl();
+  if (!activeUrl) return buzzerRoutes(req, res, next);
 
-if (JUDGE_URL) {
-  const judgeUrl = new URL(JUDGE_URL);
-  console.log(`[Judge] Proxying /api/buzzer → ${JUDGE_URL}`);
-  app.use('/api/buzzer', (req, res) => {
-    const bindAddr = process.env['BIND_ADDR'];
-    const options = {
-      hostname: judgeUrl.hostname,
-      port: Number(judgeUrl.port) || 3001,
-      path: `/api/buzzer${req.url}`,
-      method: req.method,
-      headers: { ...req.headers, host: judgeUrl.host },
-      ...(bindAddr ? { localAddress: bindAddr } : {}),
-    };
-    const proxy = httpRequest(options, (piRes) => {
-      res.writeHead(piRes.statusCode ?? 502, piRes.headers);
-      piRes.pipe(res);
-    });
-    proxy.on('error', (err) => res.status(502).send(err.message));
-    if (req.body && Object.keys(req.body as object).length > 0) {
-      const body = JSON.stringify(req.body);
-      proxy.setHeader('content-length', Buffer.byteLength(body));
-      proxy.write(body);
-      proxy.end();
-    } else {
-      req.pipe(proxy);
-    }
+  const judgeUrl = new URL(activeUrl);
+  const bindAddr = getHardwareSource() === 'wired' ? process.env['BIND_ADDR'] : undefined;
+  const options = {
+    hostname: judgeUrl.hostname,
+    port: Number(judgeUrl.port) || 3001,
+    path: `/api/buzzer${req.url}`,
+    method: req.method,
+    headers: { ...req.headers, host: judgeUrl.host },
+    ...(bindAddr ? { localAddress: bindAddr } : {}),
+  };
+  const proxy = httpRequest(options, (piRes) => {
+    res.writeHead(piRes.statusCode ?? 502, piRes.headers);
+    piRes.pipe(res);
   });
-} else {
-  app.use('/api/buzzer', buzzerRoutes);
-}
+  // Don't let a judge that never answers hold the request open forever.
+  proxy.setTimeout(JUDGE_TIMEOUT_MS, () => proxy.destroy(new Error('judge timed out')));
+  proxy.on('error', (err) => {
+    if (res.headersSent) { res.end(); return; }
+    res.status(err.message === 'judge timed out' ? 504 : 502).send(err.message);
+  });
+  // express.json() has already read the request stream when it parsed a JSON
+  // body — even an empty `{}` — so the body must be re-sent here. Piping
+  // req after that sends nothing and never ends, and the judge waits forever.
+  const bodyWasParsed = (req as { _body?: boolean })._body === true;
+  if (bodyWasParsed) {
+    const body = JSON.stringify(req.body);
+    proxy.removeHeader('transfer-encoding');
+    proxy.setHeader('content-length', Buffer.byteLength(body));
+    proxy.write(body);
+    proxy.end();
+  } else {
+    req.pipe(proxy);
+  }
+});
 
 app.use(express.static(DIST));
 app.get('*', (_req, res) => {
@@ -89,7 +100,7 @@ const PONG_TIMEOUT_MS = 10000;
 function keepAlive(ws: WebSocket, label: string): void {
   let pongTimer: ReturnType<typeof setTimeout> | null = null;
   const pingInterval = setInterval(() => {
-    if (ws.readyState !== WebSocket.OPEN) return;
+    if (ws.readyState !== WebSocket.OPEN || pongTimer) return;
     pongTimer = setTimeout(() => {
       console.warn(`[${label}] no pong within timeout — terminating stale connection`);
       ws.terminate();
@@ -108,62 +119,95 @@ function keepAlive(ws: WebSocket, label: string): void {
 
 attachGameShowSocket(server);
 initModeSocket();
-if (!JUDGE_URL) {
-  attachBuzzerSocket(server);
-} else {
-  const judgeUrl = new URL(JUDGE_URL);
-  const piHost = judgeUrl.hostname;
-  const piPort = Number(judgeUrl.port) || 3001;
-  registerWsPath('/ws/buzzer', (clientWs) => {
-    const piWs = new WebSocket(`ws://${piHost}:${piPort}/ws/buzzer`, { perMessageDeflate: false });
-    piWs.on('open', () => {
-      keepAlive(piWs, 'BuzzerProxy');
-      clientWs.on('message', (msg, isBinary) => piWs.readyState === WebSocket.OPEN && piWs.send(msg, { binary: isBinary }));
-      piWs.on('message', (msg) => clientWs.readyState === WebSocket.OPEN && clientWs.send(msg.toString()));
-    });
-    piWs.on('close', () => clientWs.close());
-    clientWs.on('close', () => piWs.close());
-    piWs.on('error', () => clientWs.close());
-    clientWs.on('error', () => piWs.close());
-  });
+initLocalBuzzerEvents();
 
-  // Server-side sniffer: persistent WS connection to Pi that dispatches
-  // BUZZ_ACCEPTED events into active mode game logic (since judgeController
-  // on the VPS never receives buzzes — the Pi handles them locally).
-  const connectPiSniffer = () => {
-    const snifferWs = new WebSocket(`ws://${piHost}:${piPort}/ws/buzzer`, { perMessageDeflate: false });
-    snifferWs.on('open', () => {
-      console.log('[PiSniffer] connected');
-      keepAlive(snifferWs, 'PiSniffer');
-    });
-    snifferWs.on('message', (raw) => {
-      try {
-        const msg = JSON.parse(raw.toString()) as { type: string; payload: Record<string, unknown> };
-        if (msg.type === 'BUZZ_ACCEPTED') {
-          const windowId = msg.payload['windowId'] as string | null;
-          const controllerId = String(msg.payload['controllerId'] ?? '');
-          console.log(`[PiSniffer] BUZZ_ACCEPTED windowId=${windowId} controllerId=${controllerId}`);
-          // Both handlers no-op unless windowId matches their own mode's prefix (ss-* /
-          // ttoto-*), so it's safe to call both regardless of which mode is active —
-          // avoids needing the sniffer to track "which mode is active" itself.
-          handlePiBuzzAccepted(windowId, controllerId);
-          ttotoHandlePiBuzzAccepted(windowId, controllerId);
-        }
-        // Wand test: fire team-color LED on every BUZZ_RECEIVED (fires regardless of arm state)
-        if (msg.type === 'BUZZ_RECEIVED' && msg.payload['windowId'] === 'ss-wand-test') {
-          const controllerId = String(msg.payload['controllerId'] ?? '');
-          if (controllerId) handlePiWandTestBuzz(controllerId);
-        }
-      } catch { /* ignore malformed */ }
-    });
-    snifferWs.on('close', () => {
-      console.warn('[PiSniffer] disconnected — reconnecting in 3s...');
-      setTimeout(connectPiSniffer, 3000);
-    });
-    snifferWs.on('error', () => snifferWs.close());
-  };
-  setTimeout(connectPiSniffer, 2000);
+function connectJudgeSocket(activeUrl: string): WebSocket {
+  const judgeUrl = new URL(activeUrl);
+  return new WebSocket(`ws://${judgeUrl.hostname}:${judgeUrl.port || '3001'}/ws/buzzer`, {
+    perMessageDeflate: false,
+    handshakeTimeout: JUDGE_TIMEOUT_MS,
+  });
 }
+
+const buzzerClients = new Set<WebSocket>();
+registerWsPath('/ws/buzzer', (clientWs) => {
+  buzzerClients.add(clientWs);
+  clientWs.on('close', () => buzzerClients.delete(clientWs));
+  clientWs.on('error', () => clientWs.terminate());
+
+  const activeUrl = getActiveJudgeUrl();
+  if (!activeUrl) return connectLocalBuzzerClient(clientWs);
+
+  let upstream: WebSocket;
+  try {
+    upstream = connectJudgeSocket(activeUrl);
+  } catch {
+    clientWs.close(1011, 'Invalid judge URL');
+    return;
+  }
+  upstream.on('open', () => keepAlive(upstream, 'BuzzerProxy'));
+  clientWs.on('message', (msg, isBinary) => upstream.readyState === WebSocket.OPEN && upstream.send(msg, { binary: isBinary }));
+  upstream.on('message', (msg) => clientWs.readyState === WebSocket.OPEN && clientWs.send(msg.toString()));
+  clientWs.on('close', () => upstream.close());
+  upstream.on('close', () => clientWs.close());
+  upstream.on('error', () => upstream.close());
+});
+
+let sniffer: WebSocket | null = null;
+let snifferTimer: ReturnType<typeof setTimeout> | null = null;
+
+function connectPiSniffer(): void {
+  snifferTimer = null;
+  const activeUrl = getActiveJudgeUrl();
+  if (!activeUrl) return;
+
+  let socket: WebSocket;
+  try {
+    socket = connectJudgeSocket(activeUrl);
+  } catch (err) {
+    console.warn('[PiSniffer] Invalid judge URL:', err);
+    return;
+  }
+  sniffer = socket;
+  socket.on('open', () => {
+    console.log('[PiSniffer] connected');
+    keepAlive(socket, 'PiSniffer');
+  });
+  socket.on('message', (raw) => {
+    if (sniffer !== socket) return;
+    try {
+      const msg = JSON.parse(raw.toString()) as { type: string; payload: Record<string, unknown> };
+      if (msg.type === 'BUZZ_ACCEPTED') {
+        const windowId = msg.payload['windowId'] as string | null;
+        const controllerId = String(msg.payload['controllerId'] ?? '');
+        console.log(`[PiSniffer] BUZZ_ACCEPTED windowId=${windowId} controllerId=${controllerId}`);
+        handlePiBuzzAccepted(windowId, controllerId);
+        ttotoHandlePiBuzzAccepted(windowId, controllerId);
+      }
+      if (msg.type === 'BUZZ_RECEIVED' && msg.payload['windowId'] === 'ss-wand-test') {
+        const controllerId = String(msg.payload['controllerId'] ?? '');
+        if (controllerId) handlePiWandTestBuzz(controllerId);
+      }
+    } catch { /* ignore malformed */ }
+  });
+  socket.on('close', () => {
+    if (sniffer !== socket) return;
+    sniffer = null;
+    console.warn('[PiSniffer] disconnected — reconnecting in 3s...');
+    snifferTimer = setTimeout(connectPiSniffer, 3000);
+  });
+  socket.on('error', () => socket.close());
+}
+
+onHardwareSourceChange(() => {
+  for (const client of buzzerClients) client.close(1012, 'Buzzer source changed');
+  if (snifferTimer) clearTimeout(snifferTimer);
+  const previous = sniffer;
+  sniffer = null;
+  previous?.close();
+  connectPiSniffer();
+});
+if (getActiveJudgeUrl()) snifferTimer = setTimeout(connectPiSniffer, 2000);
 
 registerMode(nameThatTuneMode);
 registerMode(surveySaysMode);

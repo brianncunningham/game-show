@@ -4,6 +4,7 @@ import type { SurveySaysState, SurveyTeam } from './types';
 import { getState } from './api';
 import { SSTeamRandomizer } from './SSTeamRandomizer';
 import { useAutoReloadOnNewBuild } from '../../shared/hooks/useAutoReloadOnNewBuild';
+import { connectBuzzerSocket } from '../../features/buzzer/buzzerConnection';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -829,14 +830,6 @@ function GameOverScreen({ winner, teams }: { winner: SurveyTeam; teams: [SurveyT
 
 const WAND_FLASH_MS = 1200;
 
-const getBuzzerWsUrl = () => {
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const host = window.location.port === '4174'
-    ? `${window.location.hostname}:3001`
-    : window.location.host;
-  return `${protocol}//${host}/ws/buzzer`;
-};
-
 const TEAM_PANEL_COLORS = ['#00e5ff', '#ff6a00'] as const;
 
 function SSWandTestOverlay({ teams, controllerAssignments, buzzerMode }: { teams: [SurveyTeam, SurveyTeam]; controllerAssignments: import('./types').ControllerAssignment[]; buzzerMode: import('./types').BuzzerMode }) {
@@ -858,8 +851,7 @@ function SSWandTestOverlay({ teams, controllerAssignments, buzzerMode }: { teams
   eligibleIdsRef.current = eligibleIds;
 
   useEffect(() => {
-    const ws = new WebSocket(getBuzzerWsUrl());
-    ws.onmessage = (ev) => {
+    const onMessage = (ev: MessageEvent<string>) => {
       try {
         const msg = JSON.parse(ev.data as string) as { type: string; payload: Record<string, unknown> };
         if (msg.type === 'BUZZ_RECEIVED') {
@@ -884,8 +876,9 @@ function SSWandTestOverlay({ teams, controllerAssignments, buzzerMode }: { teams
         }
       } catch { /* ignore */ }
     };
+    const disconnect = connectBuzzerSocket({ onMessage });
     return () => {
-      ws.close();
+      disconnect();
       timersRef.current.forEach(t => clearTimeout(t));
       timersRef.current.clear();
     };
